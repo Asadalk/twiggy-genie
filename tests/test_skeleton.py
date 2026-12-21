@@ -19,3 +19,12 @@ def test_root_landing_page():
     with TestClient(create_app()) as c:
         r = c.get("/")
         assert r.status_code == 200 and "Twiggy" in r.text
+
+
+def test_web_ui_is_served_and_static_assets_load():
+    with TestClient(create_app()) as c:
+        home = c.get("/")
+        assert home.status_code == 200 and "Twiggy" in home.text and "/static/app.js" in home.text
+        assert c.get("/static/app.js").status_code == 200
+        assert c.get("/static/style.css").status_code == 200
+        assert c.get("/static/../pyproject.toml").status_code in (404, 400)   # no path traversal

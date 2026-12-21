@@ -1,0 +1,220 @@
+/* Twiggy Genie web client: plain JS, no build step.
+ * Security note: every piece of server/LLM text is inserted with textContent or passed through esc()
+ * first, because restaurant/dish names are data from a database and must never become HTML. */
+const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
+const ALLERGENS = ["peanut", "tree_nut", "dairy", "gluten", "soy", "egg", "shellfish", "fish"];
+const STAGES = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+
+const state = { token: localStorage.getItem("twiggy_token"), me: null, history: [], busy: false, poll: null };
+
+/* ---------- helpers ---------- */
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const md = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+const inr = (p) => "₹" + (p % 100 === 0 ? p / 100 : (p / 100).toFixed(2));
+const label = (a) => a.replace("_", " ");
+
+async function api(path, opts = {}) {
+  const headers = { "Content-Type": "application/json", ...(state.token ? { Authorization: "Bearer " + state.token } : {}) };
+  const r = await fetch(path, { ...opts, headers });
+  if (r.status === 401 && state.token && !path.startsWith("/api/auth")) { logout(); throw new Error("Session expired"); }
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const d = body.detail ?? body;
+    throw new Error((d && (d.message || (Array.isArray(d) ? d.map((x) => x.msg).join("; ") : d.error))) || "Request failed (" + r.status + ")");
+  }
+  return body;
+}
+
+function chips(container, selected = []) {
+  container.innerHTML = "";
+  for (const a of ALLERGENS) {
+    const l = document.createElement("label");
+    l.className = "chip";
+    const i = document.createElement("input");
+    i.type = "checkbox"; i.value = a; i.checked = selected.includes(a);
+    l.append(i, document.createTextNode(label(a)));
+    container.append(l);
+  }
+}
+const picked = (container) => $$("input:checked", container).map((i) => i.value);
+
+/* ---------- auth screen ---------- */
+function initAuth() {
+  for (const sel of $$('select[name="city"]')) for (const c of CITIES) sel.add(new Option(c, c));
+  chips($("#allergens-guest")); chips($("#allergens-signup"));
+  $$(".tab").forEach((t) => t.addEventListener("click", () => {
+    $$(".tab").forEach((x) => x.classList.toggle("active", x === t));
+    for (const k of ["guest", "signup", "login"]) $("#form-" + k).classList.toggle("hidden", k !== t.dataset.tab);
+    $("#auth-error").textContent = "";
+  }));
+  const go = (fn) => async (e) => {
+    e.preventDefault(); $("#auth-error").textContent = "";
+    try { const { token } = await fn(new FormData(e.target)); state.token = token; localStorage.setItem("twiggy_token", token); await enter(); }
+    catch (err) { $("#auth-error").textContent = err.message; }
+  };
+  const profile = (f, box) => ({ diet: f.get("diet"), city: f.get("city"), allergens: picked(box), budget: f.get("budget") ? Number(f.get("budget")) : null });
+  $("#form-guest").addEventListener("submit", go((f) => api("/api/eval/token", { method: "POST", body: JSON.stringify(profile(f, $("#allergens-guest"))) })));
+  $("#form-signup").addEventListener("submit", go((f) => api("/api/auth/signup", { method: "POST", body: JSON.stringify({
+    ...profile(f, $("#allergens-signup")), email: f.get("email"), password: f.get("password"), name: f.get("name") || "", address: f.get("address") || "" }) })));
+  $("#form-login").addEventListener("submit", go((f) => api("/api/auth/login", { method: "POST", body: JSON.stringify({ email: f.get("email"), password: f.get("password") }) })));
+}
+
+async function enter() {
+  state.me = await api("/api/me");
+  $("#auth").classList.add("hidden"); $("#app").classList.remove("hidden");
+  renderProfileLine();
+  if (!$("#messages").children.length) bot("Hi, I'm Genie. Tell me what you feel like eating. I already know your diet and allergies, so I'll only suggest food that's safe for you.");
+  await Promise.all([refreshCart(), refreshOrder()]);
+  $("#input").focus();
+}
+
+function logout() {
+  localStorage.removeItem("twiggy_token"); state.token = null; state.me = null; state.history = [];
+  clearInterval(state.poll); $("#messages").innerHTML = "";
+  $("#app").classList.add("hidden"); $("#auth").classList.remove("hidden");
+}
+
+function renderProfileLine() {
+  const m = state.me, al = m.allergens.length ? m.allergens.map(label).join(", ") : "none";
+  $("#profile-line").textContent = `${m.diet} · allergies: ${al} · ${m.city}` + (m.budget ? ` · budget ₹${m.budget}` : "");
+}
+
+/* ---------- chat rendering ---------- */
+const box = () => $("#messages");
+function scroll() { box().scrollTop = box().scrollHeight; }
+function bot(text, cls = "") {
+  const d = document.createElement("div"); d.className = "msg bot " + cls; d.innerHTML = md(text); box().append(d); scroll(); return d;
+}
+function user(text) { const d = document.createElement("div"); d.className = "msg user"; d.textContent = text; box().append(d); scroll(); }
+
+function toolEl(ev) {
+  const d = document.createElement("details"); d.className = "tool run"; d.dataset.id = ev.id;
+  const args = JSON.stringify(ev.args);
+  d.innerHTML = `<summary><span class="st">…</span><span class="name">${esc(ev.name)}</span><span class="args">${esc(args === "{}" ? "" : args)}</span><span class="ms"></span></summary><pre></pre>`;
+  $("pre", d).textContent = JSON.stringify(ev.args, null, 2);
+  return d;
+}
+function toolDone(ev) {
+  const d = $(`.tool[data-id="${CSS.escape(ev.id)}"]`); if (!d) return;
+  d.classList.remove("run"); d.classList.add(ev.ok ? "ok" : "fail");
+  $(".st", d).textContent = ev.ok ? "✓" : "✗ " + (ev.error || "");
+  $(".ms", d).textContent = ev.ms + " ms";
+  if (!ev.ok && ev.data) { $("pre", d).textContent += "\n→ " + ev.data.message; d.open = true; }
+}
+
+function previewCard(p) {
+  const c = document.createElement("div"); c.className = "card"; c.dataset.cid = p.confirmation_id;
+  const lines = p.lines.map((l) => `<div class="line"><span>${l.quantity} × ${esc(l.name)}</span><span>${inr(l.line_total_paise)}</span></div>`).join("");
+  c.innerHTML = `<h4>Order preview · ${esc(p.restaurant_name)}</h4>${lines}
+    <div class="line"><span>Delivery fee</span><span>${inr(p.fees_paise)}</span></div>
+    <div class="line tot"><span>Total</span><span>${inr(p.total_paise)}</span></div>
+    <div class="line"><span>Arrives in ~${p.eta_minutes} min</span><span>to ${esc(p.delivery_address)}</span></div>
+    ${p.requires_extra_confirmation ? `<div class="warn">⚠ ${esc(p.extra_confirmation_reason)}: I'll ask you to confirm twice.</div>` : ""}
+    <div class="row"><button class="ok">Yes, place order</button><button class="no">No / change</button></div>`;
+  $(".ok", c).onclick = () => { if (!state.busy) send("yes"); };
+  $(".no", c).onclick = () => { if (!state.busy) { $("#input").focus(); $("#input").placeholder = "What would you like to change?"; } };
+  box().append(c); scroll();
+}
+function staleCards() { $$(".card:not(.placed) .row").forEach((r) => r.remove()); }
+
+/* ---------- streaming chat ---------- */
+async function send(text) {
+  text = text.trim(); if (!text || state.busy) return;
+  state.busy = true; $("#send").disabled = true; $("#suggest").classList.add("hidden");
+  staleCards(); user(text); state.history.push({ role: "user", content: text });
+  $("#input").value = ""; $("#input").placeholder = "Tell Genie what you feel like eating…";
+  let cur = null, trace = null, final = "";
+  const thinking = document.createElement("div"); thinking.className = "msg bot"; thinking.innerHTML = '<span class="dots"><span></span><span></span><span></span></span>'; box().append(thinking); scroll();
+  const ensureBot = () => { if (!cur) { thinking.remove(); cur = bot(""); cur.textContent = ""; } return cur; };
+  try {
+    const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + state.token }, body: JSON.stringify({ messages: state.history }) });
+    if (r.status === 401) { logout(); return; }
+    if (!r.ok) throw new Error("Genie is unavailable (" + r.status + ")");
+    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
+    for (;;) {
+      const { value, done } = await rd.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 2);
+        if (!line.startsWith("data:")) continue;
+        const ev = JSON.parse(line.slice(5));
+        switch (ev.type) {
+          case "token":
+            if (ev.block) break;                       // server-rendered preview text: shown as a card instead
+            { const b = ensureBot(); b.dataset.raw = (b.dataset.raw || "") + ev.text; b.innerHTML = md(b.dataset.raw); scroll(); } break;
+          case "tool_call":
+            thinking.remove(); cur = null;
+            if (!trace || trace.nextSibling) { trace = document.createElement("div"); trace.className = "trace"; box().append(trace); }
+            trace.append(toolEl(ev)); scroll(); break;
+          case "tool_result": toolDone(ev); break;
+          case "cart": renderCart(ev.data); break;
+          case "preview": thinking.remove(); previewCard(ev.data); break;
+          case "order": refreshOrder(); break;
+          case "error": thinking.remove(); bot("Sorry: " + ev.message, "err"); break;
+          case "done": final = ev.text; break;
+        }
+      }
+    }
+    thinking.remove();
+    if (final) state.history.push({ role: "assistant", content: final });
+    else if (cur) state.history.push({ role: "assistant", content: cur.dataset.raw || "" });
+  } catch (e) { thinking.remove(); bot("Sorry: " + e.message, "err"); state.history.pop(); }
+  finally { state.busy = false; $("#send").disabled = false; $("#input").focus(); await Promise.all([refreshCart(), refreshOrder()]); }
+}
+
+/* ---------- side panels ---------- */
+function renderCart(c) {
+  const body = $("#cart-body"); $("#cart-restaurant").textContent = "";
+  if (c.empty) { body.className = "empty"; body.textContent = "Empty. Ask Genie for something."; return; }
+  body.className = ""; $("#cart-restaurant").textContent = c.restaurant_name;
+  body.innerHTML = c.lines.map((l) => `<div class="line"><span>${l.quantity} × ${esc(l.name)}</span><span>${inr(l.line_total_paise)}</span></div>`).join("")
+    + `<div class="line"><span>Delivery fee</span><span>${inr(c.fees_paise)}</span></div>`
+    + `<div class="line tot"><span>Total</span><span>${inr(c.total_paise)}</span></div>`
+    + `<div class="line"><span>ETA</span><span>~${c.eta_minutes} min</span></div>`
+    + c.warnings.map((w) => `<div class="warn">⚠ ${esc(w)}</div>`).join("");
+}
+async function refreshCart() { try { renderCart(await api("/api/cart")); } catch { /* ignore */ } }
+
+async function refreshOrder() {
+  clearInterval(state.poll);
+  const body = $("#order-body");
+  let o; try { o = (await api("/api/orders/latest")).order; } catch { body.className = "empty"; body.textContent = "No orders yet."; return; }
+  const idx = STAGES.indexOf(o.status);
+  body.className = "";
+  body.innerHTML = `<div class="line"><span>${esc(o.restaurant_name)}</span><span class="badge ${esc(o.status)}">${esc(o.status.replaceAll("_", " "))}</span></div>`
+    + `<div class="steps">${STAGES.map((s, i) => `<div class="step ${o.status === "CANCELLED" ? "" : i < idx ? "done" : i === idx ? "on" : ""}"></div>`).join("")}</div>`
+    + o.lines.map((l) => `<div class="line"><span>${l.quantity} × ${esc(l.name)}</span><span>${inr(l.line_total_paise)}</span></div>`).join("")
+    + `<div class="line tot"><span>Total</span><span>${inr(o.total_paise)}</span></div>`
+    + (["DELIVERED", "CANCELLED"].includes(o.status) ? "" : `<div class="line"><span>Arriving in</span><span>~${o.eta_remaining_minutes} min</span></div>`
+      + (o.cancellable ? `<div class="line"><button class="ghost" id="btn-cancel">Cancel order</button></div>` : ""));
+  const cancel = $("#btn-cancel"); if (cancel) cancel.onclick = () => send("cancel my order");
+  if (!["DELIVERED", "CANCELLED"].includes(o.status)) state.poll = setTimeout(refreshOrder, 4000);
+}
+
+/* ---------- profile dialog ---------- */
+function initProfile() {
+  const dlg = $("#dlg-profile"), f = $("#form-profile");
+  for (const c of CITIES) f.city.add(new Option(c, c));
+  $("#btn-profile").onclick = () => {
+    const m = state.me; f.diet.value = m.diet; f.city.value = m.city; f.budget.value = m.budget || ""; f.address.value = m.address || "";
+    chips($("#allergens-profile"), m.allergens); dlg.showModal();
+  };
+  $("#btn-save-profile").onclick = async (e) => {
+    e.preventDefault();
+    try {
+      state.me = await api("/api/me", { method: "PATCH", body: JSON.stringify({ diet: f.diet.value, city: f.city.value, address: f.address.value, budget: f.budget.value ? Number(f.budget.value) : null, allergens: picked($("#allergens-profile")) }) });
+      renderProfileLine(); dlg.close(); await refreshCart(); bot("Profile updated. I'll use your new diet/allergies from now on.");
+    } catch (err) { alert(err.message); }
+  };
+}
+
+/* ---------- wire up ---------- */
+initAuth(); initProfile();
+$("#composer").addEventListener("submit", (e) => { e.preventDefault(); send($("#input").value); });
+$$("#suggest button").forEach((b) => b.addEventListener("click", () => send(b.textContent)));
+$("#btn-logout").onclick = logout;
+$("#btn-new").onclick = () => { state.history = []; $("#messages").innerHTML = ""; $("#suggest").classList.remove("hidden"); bot("New chat. What would you like to eat?"); };
+if (state.token) enter().catch(logout);

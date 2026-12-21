@@ -165,7 +165,8 @@ def cart(user: CurrentUser) -> dict:
 @router.get("/orders/{order_id}")
 def order(order_id: str, user: CurrentUser) -> dict:
     try:
-        return tools.call_tool(user, "track_order", {"order_id": order_id}).model_dump(mode="json")
+        args = {} if order_id == "latest" else {"order_id": order_id}
+        return tools.call_tool(user, "track_order", args).model_dump(mode="json")
     except ToolError as e:
         raise _err(e, 404) from None
 

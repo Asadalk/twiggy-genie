@@ -163,3 +163,26 @@ def test_rest_profile_and_login_flow(base_url):
                      json={"allergens": ["dairy"], "diet": "veg"}).json()
     assert up["allergens"] == ["dairy"] and up["diet"] == "veg"
     assert httpx.get(f"{base_url}/api/me").status_code == 401
+
+
+def test_chat_endpoint_streams_events_and_requires_auth(base_url, monkeypatch):
+    import json as _json
+
+    from twiggy import api as api_mod
+
+    class Scripted:
+        async def stream(self, messages, tools):
+            yield "text", "Hello from Genie"
+            yield "usage", {"prompt_tokens": 1, "completion_tokens": 1}
+
+    monkeypatch.setattr(api_mod, "GroqLLM", lambda: Scripted())
+    assert httpx.post(f"{base_url}/api/chat", json={"messages": []}).status_code == 401
+    tok = token(base_url)
+    with httpx.stream("POST", f"{base_url}/api/chat", headers={"Authorization": f"Bearer {tok}"},
+                      json={"messages": [{"role": "user", "content": "hi"}]}) as r:
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+        events = [_json.loads(line[5:]) for line in r.iter_lines() if line.startswith("data:")]
+    assert [e["type"] for e in events] == ["token", "done"]
+    assert events[-1]["text"] == "Hello from Genie"
+    # the latest-order endpoint answers 404 cleanly for a user with no orders
+    assert httpx.get(f"{base_url}/api/orders/latest", headers={"Authorization": f"Bearer {tok}"}).status_code == 404

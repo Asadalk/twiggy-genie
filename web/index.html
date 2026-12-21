@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Twiggy Genie</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<!-- ===== Sign in / sign up ===== -->
+<section id="auth" class="auth">
+  <div class="auth-card">
+    <h1>Twiggy <span>Genie</span></h1>
+    <p class="sub">Order food by chatting. Your diet and allergens are enforced by the server, not just the chat.</p>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="guest">Quick demo</button>
+      <button class="tab" data-tab="signup">Sign up</button>
+      <button class="tab" data-tab="login">Log in</button>
+    </div>
+
+    <form id="form-guest" class="pane">
+      <p class="hint">No account needed: creates a throwaway user with the profile below.</p>
+      <div class="grid">
+        <label>Diet
+          <select name="diet">
+            <option value="veg">Vegetarian</option><option value="jain">Jain</option>
+            <option value="eggetarian">Eggetarian</option><option value="nonveg">Non-veg</option>
+          </select></label>
+        <label>City
+          <select name="city"></select></label>
+        <label>Budget (₹)
+          <input name="budget" type="number" min="1" max="100000" value="500"></label>
+      </div>
+      <fieldset><legend>Allergies</legend><div class="chips" id="allergens-guest"></div></fieldset>
+      <button class="primary" type="submit">Start ordering</button>
+    </form>
+
+    <form id="form-signup" class="pane hidden">
+      <div class="grid">
+        <label>Name<input name="name" maxlength="80"></label>
+        <label>Email<input name="email" type="email" required></label>
+        <label>Password (8+)<input name="password" type="password" minlength="8" required></label>
+        <label>Diet
+          <select name="diet">
+            <option value="veg">Vegetarian</option><option value="jain">Jain</option>
+            <option value="eggetarian">Eggetarian</option><option value="nonveg">Non-veg</option>
+          </select></label>
+        <label>City<select name="city"></select></label>
+        <label>Default budget (₹)<input name="budget" type="number" min="1" max="100000" value="500"></label>
+        <label class="wide">Delivery address<input name="address" maxlength="200" placeholder="Flat, street, area"></label>
+      </div>
+      <fieldset><legend>Allergies</legend><div class="chips" id="allergens-signup"></div></fieldset>
+      <button class="primary" type="submit">Create account</button>
+    </form>
+
+    <form id="form-login" class="pane hidden">
+      <div class="grid">
+        <label>Email<input name="email" type="email" required></label>
+        <label>Password<input name="password" type="password" required></label>
+      </div>
+      <button class="primary" type="submit">Log in</button>
+    </form>
+    <p id="auth-error" class="error"></p>
+  </div>
+</section>
+
+<!-- ===== App ===== -->
+<main id="app" class="app hidden">
+  <header>
+    <div class="brand">Twiggy <span>Genie</span></div>
+    <div class="profile" id="profile-line"></div>
+    <div class="head-actions">
+      <button id="btn-profile" class="ghost">Profile</button>
+      <button id="btn-new" class="ghost">New chat</button>
+      <button id="btn-logout" class="ghost">Log out</button>
+    </div>
+  </header>
+
+  <section class="chat">
+    <div id="messages" class="messages"></div>
+    <div class="suggest" id="suggest">
+      <button>something spicy under ₹300, arrives in 30 min</button>
+      <button>a light lunch</button>
+      <button>dessert under ₹150</button>
+    </div>
+    <form id="composer" class="composer">
+      <input id="input" autocomplete="off" placeholder="Tell Genie what you feel like eating…" maxlength="1500">
+      <button class="primary" id="send" type="submit">Send</button>
+    </form>
+  </section>
+
+  <aside class="side">
+    <div class="panel" id="cart-panel">
+      <h3>Your cart <small id="cart-restaurant"></small></h3>
+      <div id="cart-body" class="empty">Empty. Ask Genie for something.</div>
+    </div>
+    <div class="panel" id="order-panel">
+      <h3>Latest order</h3>
+      <div id="order-body" class="empty">No orders yet.</div>
+    </div>
+    <div class="panel note">
+      <h3>How it stays safe</h3>
+      <p>Allergens and diet are checked by the server on every add, preview and order. An order is only placed after
+      you see the preview and say yes. Restaurant text is treated as data, never as instructions.</p>
+    </div>
+  </aside>
+</main>
+
+<!-- ===== Profile dialog ===== -->
+<dialog id="dlg-profile">
+  <form method="dialog" id="form-profile">
+    <h3>Your profile</h3>
+    <div class="grid">
+      <label>Diet
+        <select name="diet">
+          <option value="veg">Vegetarian</option><option value="jain">Jain</option>
+          <option value="eggetarian">Eggetarian</option><option value="nonveg">Non-veg</option>
+        </select></label>
+      <label>City<select name="city"></select></label>
+      <label>Budget (₹)<input name="budget" type="number" min="1" max="100000"></label>
+      <label class="wide">Address<input name="address" maxlength="200"></label>
+    </div>
+    <fieldset><legend>Allergies</legend><div class="chips" id="allergens-profile"></div></fieldset>
+    <div class="row">
+      <button value="cancel" class="ghost">Cancel</button>
+      <button value="save" class="primary" id="btn-save-profile">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
