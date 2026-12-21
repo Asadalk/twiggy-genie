@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.agent
+.venv
+.claude
+CLAUDE.md
+AGENTS.md
+scratch
+tests
+__pycache__
+.git
