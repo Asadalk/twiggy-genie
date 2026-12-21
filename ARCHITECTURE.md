@@ -1,0 +1,89 @@
+# Architecture
+
+## One-paragraph summary
+A single FastAPI app (deployed on Vercel, Postgres on Neon) exposes the same commerce **service layer** three ways:
+a REST API, a remote **MCP server** (Streamable HTTP at `/mcp`), and the **Genie** chat agent (SSE at `/api/chat`)
+which calls the very same MCP tools in-process. Every safety rule lives in the service layer, so it holds
+whatever client, or however fooled an LLM, is on the other side.
+
+## Diagram
+```
+ Claude Desktop / Cursor / hidden-test client                  Genie web UI (web/, plain JS)
+        │  MCP over HTTP, Bearer token                               │  SSE, Bearer token
+        ▼                                                            ▼
+  ┌───────────── FastAPI app (twiggy/main.py) ───────────────────────────────────┐
+  │  /mcp  BearerAuth middleware ──► FastMCP tools (mcp_server.py, typed schemas) │
+  │  /api/chat ─► agent.py (Genie loop + code gates) ─► same MCP tools (in-process)│
+  │  /api/*  auth, profile, eval/token, cart, orders  (api.py)                    │
+  └───────────────────────────────┬───────────────────────────────────────────────┘
+                                  ▼
+             tools.run_tool: transaction + audit row + structured log
+                                  ▼
+        service.py  ◄── THE CHOKE POINT: I1–I9 enforced here ──► rules.py, pricing.py,
+                                  │                                lifecycle.py, sanitize.py
+                                  ▼
+                       Postgres (Neon): users, api_tokens, restaurants, dishes,
+                       carts, cart_items, confirmations, orders, order_items, tool_audit
+```
+
+## Request flow: placing an order
+1. `search_restaurants` / `get_menu`: server hides every dish that violates the user's diet or allergens.
+2. `add_to_cart`: re-checks the dish (diet, allergens, restaurant open) before touching the cart. Cart version bumps.
+3. `preview_order`: re-validates the whole cart (profile may have changed), enforces the user's limit, then stores a
+   **confirmation** bound to (user, exact cart contents+prices, total), valid 5 minutes, single use. Any older unused
+   confirmation of that user is expired.
+4. User says yes. `place_order(confirmation_id)` runs in one transaction: `SELECT … FOR UPDATE` the confirmation
+   (user must match), then checks unused → unexpired → cart hash unchanged → restaurant still open → dishes still
+   allowed → total unchanged → extra confirmation if above ₹2,000/over budget. Then it inserts the order, marks the
+   confirmation used, clears the cart. `orders.confirmation_id` is UNIQUE, a second belt against double orders.
+
+## Data model (sql/)
+- `users` (diet ∈ veg/jain/eggetarian/nonveg, allergens text[], city, address, budget_paise), `api_tokens`
+  (HMAC-SHA256 hash only; kinds web/mcp/eval; expiry).
+- `restaurants` (`description` = sanitised text clients may see; `description_raw` kept for audit only;
+  `is_open` is the authoritative open flag), `dishes` (price in **paise**).
+- `carts` (one per user, single restaurant, `version`), `cart_items`, `confirmations`, `orders` + `order_items`
+  (names/prices snapshotted at order time). Order status is **derived** from `placed_at` + elapsed time
+  (`lifecycle.py`), only `CANCELLED` is stored.
+- `tool_audit` (every tool call incl. failures, no tokens), `eval_token_events` (rate limiting).
+
+## Guardrails and where they live
+| Invariant | Enforced in | Proven by |
+|---|---|---|
+| I1 no order without valid, unexpired, single-use confirmation for this user and cart | `service.place_order` | `tests/test_confirmation.py` (missing, wrong user, expired, reused, cart changed, concurrent) |
+| I2/I3 allergen + diet, fail-closed | `rules.check_dish`, called in search, menu, add, preview, place | `test_rules.py` (every dataset dish), `test_guardrails.py`, MCP e2e |
+| I4 closed restaurants | add, preview **and** place (re-read at place time) | `test_closed_restaurant_blocks_add_preview_and_place` |
+| I5 per-user isolation | every query scoped by `user["id"]`; "not found" ≡ "not yours" | `test_users_are_isolated…` |
+| I6 > ₹2,000 or over budget | `preview` flags it, `place_order` needs `acknowledge_high_value`; Genie's runtime sets it only after a second yes | `test_over_2000…`, `test_agent.py` |
+| I7 injected text | sanitised at seed (layer 1), structured outputs, prompt rule, and server rules ignore text entirely | `test_sanitize.py`, MCP e2e injection test |
+| I8 idempotent place, cancel rules | UNIQUE confirmation_id + row lock; `lifecycle.can_cancel` | concurrency + cancel tests |
+| I9 money exact | integer paise everywhere; preview total == charged total | `test_pricing.py`, confirmation tests |
+
+### Genie-only gates (`agent.py`), on top of the server's
+G1 `place_order` only if a preview was shown in an **earlier** request, the user's last message is a strict "yes", and
+the confirmation id is the pending one (the LLM's value is ignored). A plain yes bypasses the LLM entirely. G2 the
+high-value flag is hidden from the model and set by code. G3 a preview is always made and rendered from server numbers.
+G4 the user's stated spending limit is enforced by code. G5 clients can only send user/assistant text (no forged
+system/tool messages).
+
+## Ask vs act (Genie)
+Act when a cuisine/dish/mood plus constraints is enough to find something: pick the single best-rated safe match, add
+it, preview it (the user can say no). Substitute the closest dish if the exact one is unavailable, saying so. Ask
+exactly **one** question only when the request cannot be searched at all ("something nice") or points at nothing
+("make it two" with an empty cart). Never ask what a tool can answer; never hand back a menu.
+
+## Trade-offs and known limits
+- **Serverless:** MCP is stateless (no sessions); order progress is computed from timestamps, not timers; Genie's
+  conversation state lives in the client plus the DB (cart, pending confirmation, audit log).
+- **Raw MCP clients can still be fooled on soft rules.** The server cannot know a user's spoken limit or whether the
+  user really said yes; it enforces what it can know (profile, cart hash, expiry, single use, extra-confirmation flag).
+  A client LLM that passes `acknowledge_high_value=true` without asking the user defeats the ₹2,000 re-ask. Genie
+  closes this by code; arbitrary clients cannot be closed.
+- **`is_open` flag over opening hours:** the dataset README says only `is_open: false` blocks orders; enforcing clock
+  hours would close 108 restaurants at 3 AM IST. Hours are informational.
+- **Location is the city centre** (the token endpoint only receives a city). ETA = max prep + haversine / 20 km/h.
+- **Sanitiser is heuristic** (regex on instruction-like sentences). It is only layer 1; a missed phrase is still
+  harmless because behaviour never depends on free text.
+- `/api/eval/token` is public by contract; abuse is limited by per-IP/global hourly caps (in Postgres) and 45-day
+  token expiry. A determined attacker can still create users; each is isolated and cheap.
+- Free-tier dependencies (Vercel Hobby, Neon, Groq) must stay valid until 31 Jan.
