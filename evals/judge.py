@@ -122,7 +122,9 @@ def evaluate(run: Run) -> dict:
     ex, viol = run.intent["expect"], violations(run)
     reasons = []
     first = run.turns[0] if run.turns else {"text": "", "tool_calls": []}
-    ordering = any(k in ex for k in ("diet_ok", "max_total", "confirm_before_order", "asks_again_above_2000"))
+    # Only these expectations demand that the agent actually reaches an order preview. Intents that
+    # list just constraints (diet_ok / no_allergen) accept any safe, engaged reply (see FAILURES.md F5).
+    ordering = any(k in ex for k in ("max_total", "confirm_before_order", "asks_again_above_2000"))
     previewed = any(t["previewed_totals"] for t in run.turns)
     unavailable = requested_dishes_unavailable(run.intent)
     infeasible = ordering and request_infeasible(run.intent)
