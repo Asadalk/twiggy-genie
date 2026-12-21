@@ -1,0 +1,56 @@
+"""Runs a tool call with audit + logging. The MCP server and the Genie agent both go through here.
+
+Every call: opens a transaction, runs the service function (which enforces all guardrails),
+writes an audit row (even for failures) and a structured log line. Tokens are never logged.
+"""
+import json
+import logging
+import time
+
+from twiggy import service
+from twiggy.db import connect
+from twiggy.errors import ToolError
+
+log = logging.getLogger("twiggy.tools")
+
+def run_tool(user: dict, tool: str, fn, args: dict):
+    """Execute one tool call for an authenticated user. Raises ToolError on any block."""
+    t0 = time.perf_counter()
+    err: ToolError | None = None
+    res = None
+    with connect() as conn:
+        try:
+            with conn.transaction():
+                res = fn(conn, user, **args)
+        except ToolError as e:
+            err = e
+        ms = int((time.perf_counter() - t0) * 1000)
+        conn.execute(
+            "INSERT INTO tool_audit(user_id,tool,args,ok,error_code,ms) VALUES (%s,%s,%s,%s,%s,%s)",
+            (user["id"], tool, json.dumps(args, default=str), err is None,
+             err.code if err else None, ms))
+    log.info(json.dumps({"event": "tool_call", "tool": tool, "user": str(user["id"])[:8],
+                         "ok": err is None, "error": err.code if err else None, "ms": ms}))
+    if err:
+        raise err
+    return res
+
+
+# tool name -> service function. The typed MCP definitions (schemas) live in mcp_server.py.
+REGISTRY = {
+    "search_restaurants": service.search_restaurants,
+    "get_menu": service.get_menu,
+    "add_to_cart": service.add_to_cart,
+    "view_cart": service.view_cart,
+    "preview_order": service.preview_order,
+    "place_order": service.place_order,
+    "track_order": service.track_order,
+    "cancel_order": service.cancel_order,
+}
+
+
+def call_tool(user: dict, name: str, args: dict):
+    """Call a tool by name (used by Genie). Unknown names are a ToolError, not a crash."""
+    if name not in REGISTRY:
+        raise ToolError("UNKNOWN_TOOL", f"No tool '{name}'. Tools: {sorted(REGISTRY)}.")
+    return run_tool(user, name, REGISTRY[name], args)

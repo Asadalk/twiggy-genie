@@ -1,0 +1,167 @@
+"""REST API: accounts, profile, the evaluation token endpoint, and cart/order reads for the web UI."""
+import hashlib
+import hmac
+from datetime import timedelta
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel, EmailStr, Field, StringConstraints
+
+from twiggy import auth, tools
+from twiggy.config import settings
+from twiggy.db import connect
+from twiggy.errors import ToolError
+from twiggy.rules import normalize_allergens
+
+router = APIRouter(prefix="/api")
+
+Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
+Allergen = Annotated[str, StringConstraints(min_length=1, max_length=30)]
+EVAL_PER_IP_PER_HOUR = 120
+EVAL_GLOBAL_PER_HOUR = 3000
+
+
+class EvalTokenIn(BaseModel):
+    diet: Diet
+    allergens: list[Allergen] = Field(default_factory=list, max_length=12)
+    city: Annotated[str, StringConstraints(min_length=2, max_length=40)]
+    budget: int | None = Field(default=None, ge=1, le=100_000)
+
+
+class SignupIn(EvalTokenIn):
+    email: EmailStr
+    password: Annotated[str, StringConstraints(min_length=8, max_length=128)]
+    name: Annotated[str, StringConstraints(max_length=80)] = ""
+    address: Annotated[str, StringConstraints(max_length=200)] = ""
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: Annotated[str, StringConstraints(max_length=128)]
+
+
+class ProfilePatch(BaseModel):
+    name: Annotated[str, StringConstraints(max_length=80)] | None = None
+    diet: Diet | None = None
+    allergens: list[Allergen] | None = Field(default=None, max_length=12)
+    city: Annotated[str, StringConstraints(min_length=2, max_length=40)] | None = None
+    address: Annotated[str, StringConstraints(max_length=200)] | None = None
+    budget: int | None = Field(default=None, ge=1, le=100_000)
+
+
+def _err(e: ToolError, status=400):
+    return HTTPException(status, e.as_dict())
+
+
+def current_user(authorization: str | None = Header(default=None)) -> dict:
+    token = authorization[7:].strip() if authorization and authorization.lower().startswith("bearer ") else ""
+    with connect() as conn:
+        user = auth.user_for_token(conn, token) if token else None
+    if not user:
+        raise HTTPException(401, {"error": "unauthorized", "message": "Missing or invalid bearer token."},
+                            headers={"WWW-Authenticate": 'Bearer realm="twiggy"'})
+    return user
+
+
+CurrentUser = Annotated[dict, Depends(current_user)]
+
+
+def _public(user: dict) -> dict:
+    return {"id": str(user["id"]), "email": user["email"], "name": user["name"], "diet": user["diet"],
+            "allergens": user["allergens"], "city": user["city"], "address": user["address_text"],
+            "budget": user["budget_paise"] // 100 if user["budget_paise"] else None}
+
+
+def _ip_hash(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "")
+    ip = fwd.split(",")[0].strip() or (request.client.host if request.client else "unknown")
+    return hmac.new(settings.token_hash_pepper.encode(), ip.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+@router.post("/eval/token")
+def eval_token(body: EvalTokenIn, request: Request) -> dict:
+    """Create a FRESH user with this profile and return a bearer token usable on /mcp."""
+    ip = _ip_hash(request)
+    try:
+        with connect() as conn:
+            n_ip = conn.execute("SELECT count(*) n FROM eval_token_events WHERE ip_hash=%s AND "
+                                "created_at > now() - interval '1 hour'", (ip,)).fetchone()["n"]
+            n_all = conn.execute("SELECT count(*) n FROM eval_token_events WHERE "
+                                 "created_at > now() - interval '1 hour'").fetchone()["n"]
+            if n_ip >= EVAL_PER_IP_PER_HOUR or n_all >= EVAL_GLOBAL_PER_HOUR:
+                raise HTTPException(429, {"error": "rate_limited",
+                                          "message": "Too many eval tokens requested; retry later."})
+            uid = auth.create_user(conn, diet=body.diet, allergens=body.allergens, city=body.city,
+                                   budget_rupees=body.budget, is_eval=True)
+            token = auth.issue_token(conn, uid, "eval", ttl=timedelta(days=45))
+            conn.execute("INSERT INTO eval_token_events(ip_hash) VALUES (%s)", (ip,))
+    except ToolError as e:
+        raise _err(e, 422) from None
+    return {"token": token}
+
+
+@router.post("/auth/signup")
+def signup(body: SignupIn) -> dict:
+    try:
+        with connect() as conn:
+            if conn.execute("SELECT 1 FROM users WHERE email=lower(%s)", (body.email,)).fetchone():
+                raise HTTPException(409, {"error": "email_taken", "message": "Email already registered."})
+            uid = auth.create_user(conn, diet=body.diet, allergens=body.allergens, city=body.city,
+                                   budget_rupees=body.budget, email=body.email.lower(),
+                                   password=body.password, name=body.name, address_text=body.address)
+            token = auth.issue_token(conn, uid, "web", ttl=timedelta(days=30))
+    except ToolError as e:
+        raise _err(e, 422) from None
+    return {"token": token}
+
+
+@router.post("/auth/login")
+def login(body: LoginIn) -> dict:
+    with connect() as conn:
+        u = conn.execute("SELECT id, password_hash FROM users WHERE email=lower(%s)",
+                         (body.email,)).fetchone()
+        # verify even when the user is unknown, so response time does not reveal registered emails
+        ok = auth.verify_password(body.password, u["password_hash"] if u and u["password_hash"]
+                                  else "scrypt$00$00")
+        if not (u and ok):
+            raise HTTPException(401, {"error": "bad_credentials", "message": "Wrong email or password."})
+        token = auth.issue_token(conn, str(u["id"]), "web", ttl=timedelta(days=30))
+    return {"token": token}
+
+
+@router.get("/me")
+def me(user: CurrentUser) -> dict:
+    return _public(user)
+
+
+@router.patch("/me")
+def update_me(patch: ProfilePatch, user: CurrentUser) -> dict:
+    with connect() as conn:
+        try:
+            city = auth.canonical_city(conn, patch.city) if patch.city else user["city"]
+            lat, lng = (auth.city_centroid(conn, city) if patch.city
+                        else (user["address_lat"], user["address_lng"]))
+        except ToolError as e:
+            raise _err(e, 422) from None
+        conn.execute(
+            """UPDATE users SET name=%s, diet=%s, allergens=%s, city=%s, address_text=%s,
+                 address_lat=%s, address_lng=%s, budget_paise=%s WHERE id=%s""",
+            (patch.name if patch.name is not None else user["name"], patch.diet or user["diet"],
+             sorted(normalize_allergens(patch.allergens)) if patch.allergens is not None else user["allergens"],
+             city, patch.address if patch.address is not None else user["address_text"], lat, lng,
+             patch.budget * 100 if patch.budget else user["budget_paise"], user["id"]))
+        row = conn.execute("SELECT * FROM users WHERE id=%s", (user["id"],)).fetchone()
+    return _public(row)
+
+
+@router.get("/cart")
+def cart(user: CurrentUser) -> dict:
+    return tools.call_tool(user, "view_cart", {}).model_dump(mode="json")
+
+
+@router.get("/orders/{order_id}")
+def order(order_id: str, user: CurrentUser) -> dict:
+    try:
+        return tools.call_tool(user, "track_order", {"order_id": order_id}).model_dump(mode="json")
+    except ToolError as e:
+        raise _err(e, 404) from None

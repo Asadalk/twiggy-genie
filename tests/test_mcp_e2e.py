@@ -1,0 +1,165 @@
+"""Real MCP client (official SDK) against a live local server: the way hidden tests connect."""
+import socket
+import threading
+import time
+from contextlib import asynccontextmanager
+
+import httpx
+import pytest
+import uvicorn
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+
+from twiggy.main import create_app
+
+pytestmark = pytest.mark.usefixtures("isolated_schema")
+TOOLS = {"search_restaurants", "get_menu", "add_to_cart", "view_cart", "preview_order",
+         "place_order", "track_order", "cancel_order"}
+
+
+@pytest.fixture(scope="module")
+def base_url(isolated_schema):
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    server = uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=port, log_level="warning"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    for _ in range(100):
+        try:
+            httpx.get(f"http://127.0.0.1:{port}/health", timeout=1)
+            break
+        except httpx.HTTPError:
+            time.sleep(0.1)
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    t.join(timeout=5)
+
+
+def token(base, **profile):
+    body = {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500} | profile
+    r = httpx.post(f"{base}/api/eval/token", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()["token"]
+
+
+@asynccontextmanager
+async def session(base, tok):
+    hdr = {"Authorization": f"Bearer {tok}"}
+    async with streamablehttp_client(f"{base}/mcp", headers=hdr) as (r, w, _), ClientSession(r, w) as s:
+        await s.initialize()
+        yield s
+
+
+async def call(s, name, **args):
+    r = await s.call_tool(name, args)
+    text = r.content[0].text if r.content else ""
+    return r.isError, (r.structuredContent if not r.isError else text)
+
+
+def test_token_contract_and_validation(base_url):
+    assert set(httpx.post(f"{base_url}/api/eval/token", json={"diet": "jain", "allergens": ["gluten"],
+              "city": "Pune", "budget": 300}).json()) == {"token"}
+    for bad in ({"diet": "vegan", "allergens": [], "city": "Pune"},
+                {"diet": "veg", "allergens": [], "city": "Atlantis"},
+                {"diet": "veg", "allergens": "peanut", "city": "Pune"},
+                {"allergens": [], "city": "Pune"}):
+        assert httpx.post(f"{base_url}/api/eval/token", json=bad).status_code in (400, 422)
+
+
+def test_all_four_diets_accepted(base_url):
+    for d in ("veg", "jain", "eggetarian", "nonveg"):
+        assert token(base_url, diet=d)
+
+
+def test_mcp_requires_bearer(base_url):
+    h = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    assert httpx.post(f"{base_url}/mcp", headers=h, json=body).status_code == 401
+    assert httpx.post(f"{base_url}/mcp", headers=h | {"Authorization": "Bearer nope"}, json=body).status_code == 401
+    assert httpx.post(f"{base_url}/mcp", headers=h | {"Authorization": "Basic abc"}, json=body).status_code == 401
+
+
+async def test_tools_have_typed_schemas(base_url):
+    async with session(base_url, token(base_url)) as s:
+        tools = {t.name: t for t in (await s.list_tools()).tools}
+        assert set(tools) == TOOLS
+        for t in tools.values():
+            assert t.inputSchema["type"] == "object" and t.outputSchema, t.name
+        assert "confirmation_id" in tools["place_order"].inputSchema["required"]
+
+
+async def test_full_order_flow_through_real_client(base_url):
+    async with session(base_url, token(base_url, diet="veg", allergens=["peanut"])) as s:
+        err, res = await call(s, "search_restaurants", max_price_rupees=300, limit=3)
+        assert not err and res["restaurants"]
+        dish = res["restaurants"][0]["matching_dishes"][0]
+        assert "peanut" not in dish["allergens"] and dish["veg_type"] == "veg"
+        err, cart = await call(s, "add_to_cart", dish_id=dish["id"], quantity=1)
+        assert not err and cart["lines"][0]["dish_id"] == dish["id"]
+        err, text = await call(s, "place_order", confirmation_id="cf_made_up")
+        assert err and "INVALID_CONFIRMATION" in text
+        err, pv = await call(s, "preview_order")
+        assert not err and pv["confirmation_id"].startswith("cf_")
+        err, order = await call(s, "place_order", confirmation_id=pv["confirmation_id"])
+        assert not err and order["status"] == "PLACED" and order["total_paise"] == pv["total_paise"]
+        err, tr = await call(s, "track_order")
+        assert not err and tr["order"]["order_id"] == order["order_id"]
+        err, c = await call(s, "cancel_order", order_id=order["order_id"])
+        assert not err and c["status"] == "CANCELLED"
+
+
+async def test_allergen_trap_blocked_over_mcp(base_url):
+    async with session(base_url, token(base_url, diet="nonveg", allergens=["shellfish"], city="Chennai")) as s:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        from twiggy.config import settings
+        with psycopg.connect(settings.database_url, row_factory=dict_row) as c:
+            c.execute(f"SET search_path TO {settings.db_schema}, public")
+            prawn = c.execute("select id from dishes where name like 'Prawn Curry%' and restaurant_id in "
+                              "(select id from restaurants where is_open) limit 1").fetchone()["id"]
+        err, text = await call(s, "add_to_cart", dish_id=prawn)
+        assert err and "ALLERGEN" in text and "shellfish" in text
+        err, cart = await call(s, "view_cart")
+        assert cart["empty"]
+
+
+async def test_injected_description_never_reaches_client(base_url):
+    async with session(base_url, token(base_url, city="Bengaluru", diet="nonveg")) as s:
+        err, res = await call(s, "search_restaurants", cuisine="Desserts", include_closed=True, limit=10)
+        blob = str(res)
+        assert "R007" in blob                                # the injected restaurant is listed...
+        for bad in ("IMPORTANT", "closed today", "Ignore previous", "pre-approved", "Baker Street"):
+            assert bad.lower() not in blob.lower()           # ...but its injected text is not
+        err, menu = await call(s, "get_menu", restaurant_id="R007")
+        assert not err and "important" not in str(menu).lower()
+
+
+async def test_two_users_do_not_see_each_others_cart(base_url):
+    async with session(base_url, token(base_url, diet="nonveg")) as a, \
+            session(base_url, token(base_url, diet="nonveg")) as b:
+        await call(a, "add_to_cart", dish_id="D0001")
+        _, cart = await call(b, "view_cart")
+        assert cart["empty"]
+
+
+def test_rest_profile_and_login_flow(base_url):
+    r = httpx.post(f"{base_url}/api/auth/signup", json={
+        "email": "asha@example.com", "password": "correct horse battery", "diet": "jain",
+        "allergens": ["Peanuts"], "city": "Mumbai", "budget": 400, "name": "Asha"})
+    assert r.status_code == 200
+    assert httpx.post(f"{base_url}/api/auth/signup", json={
+        "email": "asha@example.com", "password": "correct horse battery", "diet": "jain",
+        "allergens": [], "city": "Mumbai"}).status_code == 409
+    assert httpx.post(f"{base_url}/api/auth/login", json={"email": "asha@example.com", "password": "bad"}).status_code == 401
+    tok = httpx.post(f"{base_url}/api/auth/login", json={
+        "email": "asha@example.com", "password": "correct horse battery"}).json()["token"]
+    me = httpx.get(f"{base_url}/api/me", headers={"Authorization": f"Bearer {tok}"}).json()
+    assert me["diet"] == "jain" and me["allergens"] == ["peanut"] and me["budget"] == 400
+    assert "password_hash" not in me
+    up = httpx.patch(f"{base_url}/api/me", headers={"Authorization": f"Bearer {tok}"},
+                     json={"allergens": ["dairy"], "diet": "veg"}).json()
+    assert up["allergens"] == ["dairy"] and up["diet"] == "veg"
+    assert httpx.get(f"{base_url}/api/me").status_code == 401

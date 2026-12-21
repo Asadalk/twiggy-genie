@@ -1,9 +1,13 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
-from twiggy.mcp_server import build_mcp
+from twiggy.api import router
+from twiggy.mcp_server import BearerAuth, build_mcp
+
+logging.basicConfig(level=logging.INFO, format="%(message)s")
 
 
 def create_app() -> FastAPI:
@@ -16,6 +20,7 @@ def create_app() -> FastAPI:
             yield
 
     app = FastAPI(title="Twiggy", lifespan=lifespan)
+    app.include_router(router)
 
     @app.get("/health")
     def health() -> dict:
@@ -26,11 +31,13 @@ def create_app() -> FastAPI:
         return (
             "<h1>Twiggy</h1><p>Commerce API + MCP server. Genie web UI coming.</p>"
             "<ul><li><a href='/health'>/health</a></li>"
-            "<li><a href='/docs'>/docs</a> (API)</li>"
+            "<li><a href='/docs'>/docs</a> (REST API)</li>"
+            "<li>Get a test token: POST /api/eval/token</li>"
             "<li>MCP endpoint: POST /mcp (Streamable HTTP, bearer token)</li></ul>"
         )
 
-    app.mount("/", mcp_app)  # serves /mcp; explicit routes above take precedence
+    # Only /mcp is guarded by BearerAuth; every other path falls through to normal routing.
+    app.mount("/", BearerAuth(mcp_app))
     return app
 
 
