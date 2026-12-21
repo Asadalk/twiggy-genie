@@ -217,3 +217,58 @@ async def test_model_asking_a_real_question_is_not_forced_into_a_preview():
     ev, _ = await turn(u, [{"role": "user", "content": "dosa"}], [
         [call("add_to_cart", dish_id="D0001")], [say("Added. Do you want it spicy?")]])
     assert not any(e["type"] == "preview" for e in ev)
+
+
+@pytest.mark.parametrize("msgs,expected", [
+    (["order something spicy under 300 that arrives in 30 minutes"], 300),
+    (["a vegetarian dinner without dairy under 350"], 350),
+    (["dinner within ₹250"], 250),
+    (["something under Rs. 400 please"], 400),
+    (["₹500 max"], 500),
+    (["get it within 30 minutes"], None),            # minutes are not rupees
+    (["for 10 people"], None),
+    (["under 300", "actually up to 450"], 450),      # latest explicit limit wins
+    (["hello"], None),
+])
+def test_extract_limit(msgs, expected):
+    hist = [{"role": "user", "content": m} for m in msgs]
+    assert agent.extract_limit_rupees(hist) == expected
+
+
+def test_limit_resets_after_an_order_is_placed():
+    hist = [{"role": "user", "content": "dosa under 300"}, {"role": "assistant", "content": "✅ **Order placed**"},
+            {"role": "user", "content": "now a biryani"}]
+    assert agent.extract_limit_rupees(hist) is None
+
+
+async def test_runtime_enforces_the_users_limit_even_if_the_llm_forgets_it():
+    u = mkuser("veg")
+    ev, _ = await turn(u, [{"role": "user", "content": "a dosa under 350"}], [
+        [call("add_to_cart", dish_id="D0001")],       # Rs 343 + 30 fee = 373 > 350
+        [call("preview_order")],                      # the model forgets max_total_rupees
+        [say("That's over your limit.")]])
+    assert ("preview_order", False, "OVER_REQUEST_BUDGET") in results(ev)
+    assert not any(e["type"] == "preview" for e in ev)
+    assert sql("select count(*) n from confirmations where user_id=%s", u["id"])[0]["n"] == 0
+
+
+async def test_llm_cannot_loosen_the_limit():
+    u = mkuser("veg")
+    ev, _ = await turn(u, [{"role": "user", "content": "a dosa under 350"}], [
+        [call("add_to_cart", dish_id="D0001")],
+        [call("preview_order", max_total_rupees=5000)],          # tries to raise it
+        [say("hmm")]])
+    assert ("preview_order", False, "OVER_REQUEST_BUDGET") in results(ev)
+
+
+async def test_llm_failure_becomes_a_clean_error_event_not_a_crash():
+    from twiggy.llm import LLMError
+
+    class Broken:
+        async def stream(self, messages, tools):
+            raise LLMError("LLM unavailable: test")
+            yield  # pragma: no cover  (makes this an async generator)
+
+    u = mkuser("veg")
+    ev = [e async for e in agent.chat_turn(u, [{"role": "user", "content": "hi"}], Broken())]
+    assert ev[-1]["type"] == "error" and "retry" in ev[-1]["message"]

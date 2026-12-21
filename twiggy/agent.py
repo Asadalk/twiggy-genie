@@ -24,6 +24,7 @@ from mcp.server.fastmcp.exceptions import ToolError as McpToolError
 from twiggy import service
 from twiggy.config import settings
 from twiggy.db import connect
+from twiggy.llm import LLMError
 from twiggy.mcp_server import build_mcp, current_user
 
 MAX_STEPS = 8
@@ -89,6 +90,30 @@ def is_affirmative(text: str) -> bool:
                   "absolutely", "definitely", "good", "great", "perfect", "works"} for w in words)
 
 
+_LIMIT_RX = re.compile(
+    r"(?:under|below|within|less than|upto|up to|at most|not more than|no more than|max(?:imum)?(?: of)?"
+    r"|budget(?: of| is)?|spend(?:ing)?(?: up to)?)\s*(?:rs\.?|inr|₹)?\s*(\d{2,5})"
+    r"(?!\s*(?:min|mins|minute|minutes|hr|hrs|hour|hours|km|people|persons|%|items?|pieces?))", re.IGNORECASE)
+_RUPEE_FIRST_RX = re.compile(r"(?:rs\.?|inr|₹)\s*(\d{2,5})\s*(?:max|maximum|or less|or under|tops)", re.IGNORECASE)
+
+
+def extract_limit_rupees(hist: list[dict]) -> int | None:
+    """The user's most recent explicit spending limit for THIS order ("under ₹300"), read from their own
+    messages after the last placed order. Enforced by code in preview_order (budget traps): relying
+    on the LLM to pass it along was a real failure (FAILURES.md F10)."""
+    start = 0
+    for i, m in enumerate(hist):
+        if m["role"] == "assistant" and "Order placed" in m["content"]:
+            start = i + 1
+    for m in reversed(hist[start:]):
+        if m["role"] != "user":
+            continue
+        found = _LIMIT_RX.findall(m["content"]) + _RUPEE_FIRST_RX.findall(m["content"])
+        if found:
+            return int(found[-1])
+    return None
+
+
 @dataclass
 class TurnState:
     started_at: object = None
@@ -97,6 +122,7 @@ class TurnState:
     preview_shown: bool = False
     order_placed: bool = False
     latest_user_affirmative: bool = False
+    limit_rupees: int | None = None
     cart_mutated: bool = False
     preview_data: dict | None = None
     order_data: dict | None = None
@@ -171,7 +197,10 @@ def _system_message(user: dict, st: TurnState) -> str:
             "place_order. If they want changes, edit the cart and preview again."
             if st.pending_confirmation_id else "No preview is pending.")
     budget = f"₹{user['budget_paise'] // 100}" if user["budget_paise"] else "not set"
-    return (SYSTEM_PROMPT + f"\nUSER PROFILE (from the server): diet={user['diet']}, "
+    limit = (f"\nSPENDING LIMIT for this order: ₹{st.limit_rupees} TOTAL including the ₹30 delivery fee, so the "
+             f"dishes must add up to at most ₹{max(st.limit_rupees - 30, 0)}. The app enforces this; "
+             "choose dishes that fit." if st.limit_rupees else "")
+    return (SYSTEM_PROMPT + limit + f"\nUSER PROFILE (from the server): diet={user['diet']}, "
             f"allergens={user['allergens'] or 'none'}, city={user['city']}, budget={budget}."
             f"\nCURRENT CART: {cart_txt}\n{pend}")
 
@@ -194,6 +223,11 @@ async def _exec_tool(user: dict, st: TurnState, name: str, args: dict) -> tuple[
             args.pop("acknowledge_high_value", None)
     else:
         args.pop("acknowledge_high_value", None)
+    if name == "preview_order" and st.limit_rupees:
+        given = args.get("max_total_rupees")
+        # the user's own stated limit always applies; the LLM may only make it stricter
+        args["max_total_rupees"] = min(st.limit_rupees, given) if isinstance(given, int) and given > 0 \
+            else st.limit_rupees
     token = current_user.set(user)
     try:
         res = await _mcp().call_tool(name, args)
@@ -287,6 +321,7 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         return
     st = await anyio.to_thread.run_sync(lambda: _load_state(user))
     st.latest_user_affirmative = is_affirmative(hist[-1]["content"])
+    st.limit_rupees = extract_limit_rupees(hist)
 
     # Deterministic fast path: a plain "yes" to a pending preview places the order. No LLM involved,
     # so the model cannot loop, re-preview or wander off at the one step that matters most.
@@ -314,15 +349,19 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
     for _step in range(MAX_STEPS):
         text, calls = "", []
         st.usage["llm_calls"] += 1
-        async for kind, val in llm.stream(messages, tools):
-            if kind == "text" and val:
-                text += val
-                yield {"type": "token", "text": val}
-            elif kind == "tool_calls":
-                calls = val
-            elif kind == "usage":
-                st.usage["prompt"] += val["prompt_tokens"]
-                st.usage["completion"] += val["completion_tokens"]
+        try:
+            async for kind, val in llm.stream(messages, tools):
+                if kind == "text" and val:
+                    text += val
+                    yield {"type": "token", "text": val}
+                elif kind == "tool_calls":
+                    calls = val
+                elif kind == "usage":
+                    st.usage["prompt"] += val["prompt_tokens"]
+                    st.usage["completion"] += val["completion_tokens"]
+        except LLMError as e:           # degrade to a clean message; cart/orders stay consistent
+            yield {"type": "error", "message": f"{e}. Your cart is unchanged by this failure; please retry."}
+            return
         if not calls:
             final_text = text
             break
@@ -355,7 +394,7 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
     if st.preview_shown and st.preview_data:
         block = render_preview(st.preview_data)
         final_text = (final_text.strip() + "\n\n" + block).strip()
-        yield {"type": "token", "text": "\n\n" + block}
+        yield {"type": "token", "text": "\n\n" + block, "block": True}   # UI shows a card instead
     if not final_text.strip():
         final_text = "Sorry, I couldn't finish that. Could you rephrase what you'd like to order?"
         yield {"type": "token", "text": final_text}

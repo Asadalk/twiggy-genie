@@ -29,17 +29,20 @@ class GroqLLM:
         last_err = ""
         for model in models:
             for attempt in range(2):          # one quick retry per model for network blips
+                emitted = False
                 try:
                     async for ev in self._stream_one(model, messages, tools):
+                        emitted = True
                         yield ev
                     return
                 except _Retryable as e:       # rate limit / server error -> retry / fallback model
                     last_err = str(e)
-                except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout,
-                        httpx.RemoteProtocolError) as e:
+                except httpx.TransportError as e:   # connect/read errors, dropped connections...
                     last_err = f"{model}: {type(e).__name__}"
-                    if attempt == 0:
-                        await asyncio.sleep(0.5)
+                    if emitted:               # half a reply already went out: retrying would duplicate it
+                        raise LLMError(f"LLM connection dropped mid-reply ({last_err})") from e
+                if attempt == 0:
+                    await asyncio.sleep(0.5)
         raise LLMError(f"LLM unavailable: {last_err}")
 
     async def _stream_one(self, model, messages, tools):
