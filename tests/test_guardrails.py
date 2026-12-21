@@ -153,3 +153,26 @@ def test_search_by_restaurant_name_and_suggestions():
     assert hit.restaurants and all("spice house" in r.name.lower() for r in hit.restaurants)
     miss = call(service.search_restaurants, mkuser("nonveg", city="Bengaluru"), name="Spice House 7")
     assert miss.count == 0 and any("Did you mean" in n for n in miss.notes)
+
+
+def test_dish_search_tolerates_plurals_and_word_order():
+    u = mkuser("veg", city="Mumbai")        # Paneer Biryani exists in Mumbai, Chennai, Hyderabad only
+    for q in ("paneer biryani", "paneer biryanis", "Paneer   Biryani"):
+        res = call(service.search_restaurants, u, dish_query=q, limit=10)
+        assert res.count > 0, q
+        assert all("paneer biryani" in d.name.lower() for r in res.restaurants for d in r.matching_dishes)
+
+
+def test_missing_dish_returns_similar_dishes_in_notes():
+    u = mkuser("nonveg", city="Mumbai")       # Mumbai has biryanis, but no 'prawn biryani'
+    res = call(service.search_restaurants, u, dish_query="prawn biryanis")
+    assert res.count == 0
+    assert any("Similar dishes" in n and "Biryani" in n for n in res.notes)
+
+
+def test_dish_query_matches_cuisine_words_like_dessert():
+    u = mkuser("veg", ["tree_nut"], city="Delhi")
+    res = call(service.search_restaurants, u, dish_query="dessert", max_price_rupees=120, limit=5)
+    assert res.count > 0
+    assert all(r.cuisine == "Desserts" and d.price_paise <= 12000 and "tree_nut" not in d.allergens
+               for r in res.restaurants for d in r.matching_dishes)

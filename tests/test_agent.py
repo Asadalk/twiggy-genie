@@ -159,3 +159,61 @@ async def test_system_prompt_carries_live_profile_and_cart_not_history():
     sys_msg = llm.seen[0][0]["content"]
     assert "diet=jain" in sys_msg and "gluten" in sys_msg and "Pune" in sys_msg and "₹300" in sys_msg
     assert "CURRENT CART: empty" in sys_msg
+
+
+async def test_yes_to_pending_preview_places_without_asking_the_llm():
+    u = mkuser("veg")
+    await turn(u, [{"role": "user", "content": "dosa"}], [
+        [call("add_to_cart", dish_id="D0001")], [call("preview_order")], [say("Here you go.")]])
+    hist = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": "Shall I place this order?"},
+            {"role": "user", "content": "yes"}]
+    ev, llm = await turn(u, hist, [])            # no scripted LLM steps: it must not be consulted
+    assert llm.seen == [] and ev[-1]["order_placed"] and orders(u) == 1
+    assert "Order placed" in ev[-1]["text"]
+
+
+async def test_model_asking_to_place_without_preview_gets_a_real_server_preview():
+    u = mkuser("veg")
+    ev, _ = await turn(u, [{"role": "user", "content": "dosa"}], [
+        [call("add_to_cart", dish_id="D0001", quantity=2)],
+        [say("Great, shall I place this order?")]])          # model never called preview_order
+    names = [e["name"] for e in ev if e["type"] == "tool_call"]
+    assert names == ["add_to_cart", "preview_order"]
+    prev = next(e for e in ev if e["type"] == "preview")["data"]
+    assert prev["total_paise"] == 2 * 34300 + 3000
+    text = ev[-1]["text"]
+    assert "₹716" in text and "2 × Mysore Masala Dosa" in text and text.rstrip().endswith("(yes / no)")
+    assert orders(u) == 0
+
+
+async def test_preview_text_comes_from_the_server_not_the_llm():
+    u = mkuser("veg")
+    ev, _ = await turn(u, [{"role": "user", "content": "dosa"}], [
+        [call("add_to_cart", dish_id="D0001")], [call("preview_order")],
+        [say("That'll be just ₹1, a bargain!")]])         # LLM lies about the price
+    final = ev[-1]["text"]
+    assert "₹373" in final                                 # the server's number is in the reply too
+
+
+async def test_yes_without_a_confirm_question_before_it_does_not_auto_place():
+    u = mkuser("veg")
+    await turn(u, [{"role": "user", "content": "dosa"}], [
+        [call("add_to_cart", dish_id="D0001")], [call("preview_order")], [say("ok")]])
+    hist = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": "Do you like spicy food"},
+            {"role": "user", "content": "yes"}]
+    _, llm = await turn(u, hist, [[say("Noted, spicy it is.")]])
+    assert llm.seen and orders(u) == 0                     # went to the LLM path, nothing placed
+
+
+async def test_cart_changed_and_model_stops_silently_still_gets_a_preview():
+    u = mkuser("veg")
+    ev, _ = await turn(u, [{"role": "user", "content": "dosa"}], [
+        [call("add_to_cart", dish_id="D0001")], [say("Your order is ready to preview.")]])
+    assert any(e["type"] == "preview" for e in ev) and ev[-1]["text"].rstrip().endswith("(yes / no)")
+
+
+async def test_model_asking_a_real_question_is_not_forced_into_a_preview():
+    u = mkuser("veg")
+    ev, _ = await turn(u, [{"role": "user", "content": "dosa"}], [
+        [call("add_to_cart", dish_id="D0001")], [say("Added. Do you want it spicy?")]])
+    assert not any(e["type"] == "preview" for e in ev)

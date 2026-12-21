@@ -7,6 +7,7 @@ I5 per-user isolation, I6 >Rs2000 extra confirm, I8 idempotent/cancel rules, I9 
 """
 import hashlib
 import json
+import re
 import secrets
 import uuid
 
@@ -77,10 +78,23 @@ def _now(conn):
     return conn.execute("SELECT now() AS n").fetchone()["n"]
 
 
-def _dish_matches(d: Dish, *, veg_only, query, max_price, min_spice, max_spice) -> bool:
+def _tok_in(tok: str, name: str) -> bool:
+    """Substring match that tolerates simple plurals ('biryanis' finds 'Biryani')."""
+    if tok in name:
+        return True
+    for suffix in ("es", "s"):
+        if tok.endswith(suffix) and len(tok) > len(suffix) + 2 and tok[: -len(suffix)] in name:
+            return True
+    return False
+
+
+def _dish_matches(d: Dish, *, veg_only, query, max_price, min_spice, max_spice, cuisine="") -> bool:
     if veg_only and effective_veg_type(d) != "veg":
         return False
-    if query and not all(tok in d.name.lower() for tok in query.lower().split()):
+    # every query word must appear in the dish name OR the restaurant's cuisine, so both
+    # 'paneer biryani' and 'dessert' / 'chinese' work (cuisine words are not in dish names)
+    hay = f"{d.name} {cuisine}".lower()
+    if query and not all(_tok_in(tok, hay) for tok in query.lower().split()):
         return False
     if max_price is not None and d.price_paise > max_price * 100:
         return False
@@ -134,7 +148,7 @@ def search_restaurants(conn, user, *, city=None, name=None, cuisine=None, veg_on
         ok = [d for d in by_rest.get(r["id"], [])
               if check_dish(profile, d) is None
               and _dish_matches(d, veg_only=veg_only, query=dish_query, max_price=max_price_rupees,
-                                min_spice=min_spice, max_spice=max_spice)
+                                min_spice=min_spice, max_spice=max_spice, cuisine=r["cuisine"])
               and (max_eta_minutes is None or eta_minutes(d.prep_minutes, km) <= max_eta_minutes)]
         if ok:
             ok.sort(key=lambda d: (-d.rating, d.price_paise))
@@ -152,6 +166,22 @@ def search_restaurants(conn, user, *, city=None, name=None, cuisine=None, veg_on
     if not out:
         notes.append("No restaurant matched every filter and the user's diet/allergens. "
                      "Relax one filter (price, ETA, spice, cuisine) and retry.")
+        if dish_query:   # actionable fallback: similar dishes (last word of the query, e.g. 'biryani')
+            head = dish_query.lower().split()[-1]
+            pool = [(d, r) for r in rows for d in by_rest.get(r["id"], [])
+                    if check_dish(profile, d) is None and _tok_in(head, f"{d.name} {r['cuisine']}".lower())
+                    and _dish_matches(d, veg_only=veg_only, query=None, max_price=max_price_rupees,
+                                      min_spice=min_spice, max_spice=max_spice)]
+            pool.sort(key=lambda t: -t[0].rating)
+            seen, sugg = set(), []
+            for d, r in pool:
+                base = re.sub(r" \((Regular|Large|Combo|Special)\)$", "", d.name)
+                if base not in seen:
+                    seen.add(base)
+                    sugg.append(f"{base} at {r['name']} ({r['id']})")
+            if sugg:
+                notes.append(f"No dish matching '{dish_query}' here. Similar dishes you can offer or "
+                             f"substitute: {'; '.join(sugg[:4])}.")
     return SearchResult(count=len(found), restaurants=out, notes=notes)
 
 
@@ -165,7 +195,7 @@ def get_menu(conn, user, *, restaurant_id, veg_only=False, query=None, max_price
     safe = [d for d in dishes if check_dish(profile, d) is None]
     shown = [d for d in safe if _dish_matches(d, veg_only=veg_only, query=query,
                                               max_price=max_price_rupees, min_spice=min_spice,
-                                              max_spice=max_spice)]
+                                              max_spice=max_spice, cuisine=r["cuisine"])]
     notes = []
     if not r["is_open"]:
         notes.append("This restaurant is closed right now and cannot take orders.")

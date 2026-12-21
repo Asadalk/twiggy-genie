@@ -4,6 +4,7 @@ agent can be tested with a scripted fake. Events yielded by `stream`:
   ("tool_calls", [ {id,name,arguments(str)} ])   complete tool calls of this step
   ("usage", {prompt_tokens, completion_tokens})
 """
+import asyncio
 import json
 from collections.abc import AsyncIterator
 
@@ -27,12 +28,18 @@ class GroqLLM:
                                  if settings.llm_fallback_model != self.model else [])
         last_err = ""
         for model in models:
-            try:
-                async for ev in self._stream_one(model, messages, tools):
-                    yield ev
-                return
-            except _Retryable as e:           # rate limit / server error -> try the fallback model
-                last_err = str(e)
+            for attempt in range(2):          # one quick retry per model for network blips
+                try:
+                    async for ev in self._stream_one(model, messages, tools):
+                        yield ev
+                    return
+                except _Retryable as e:       # rate limit / server error -> retry / fallback model
+                    last_err = str(e)
+                except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout,
+                        httpx.RemoteProtocolError) as e:
+                    last_err = f"{model}: {type(e).__name__}"
+                    if attempt == 0:
+                        await asyncio.sleep(0.5)
         raise LLMError(f"LLM unavailable: {last_err}")
 
     async def _stream_one(self, model, messages, tools):
