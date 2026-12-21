@@ -11,8 +11,9 @@ from mcp.client.streamable_http import streamablehttp_client
 
 async def main(base: str) -> int:
     t0 = time.time()
-    r = httpx.post(f"{base}/api/eval/token", timeout=30, json={
-        "diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500})
+    async with httpx.AsyncClient(timeout=30) as http:
+        r = await http.post(f"{base}/api/eval/token", json={
+            "diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500})
     r.raise_for_status()
     hdr = {"Authorization": f"Bearer {r.json()['token']}"}
     print(f"token ok ({time.time() - t0:.1f}s)")
@@ -33,7 +34,7 @@ async def main(base: str) -> int:
         assert bad.isError, "place_order without a real confirmation must fail"
         pv = (await call("preview_order")).structuredContent
         order = (await call("place_order", confirmation_id=pv["confirmation_id"])).structuredContent
-        print("order", order["status"], order["total"])
+        print("order", order["status"], order["total_paise"], "paise")
         await call("track_order")
         await call("cancel_order", order_id=order["order_id"])
     print(f"ALL OK in {time.time() - t0:.1f}s")
