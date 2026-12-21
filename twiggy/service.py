@@ -1,0 +1,451 @@
+"""Commerce service: the ONE choke point for catalogue, cart and order operations.
+
+The REST API, the MCP tools and the Genie agent all call these functions with an authenticated
+`user` row, so every safety rule here holds no matter which client (or how fooled an LLM) is on
+the other side. Rules enforced here: I1 confirmation, I2 allergens, I3 diet, I4 closed restaurants,
+I5 per-user isolation, I6 >Rs2000 extra confirm, I8 idempotent/cancel rules, I9 integer money.
+"""
+import hashlib
+import json
+import secrets
+import uuid
+
+from twiggy.auth import profile_of
+from twiggy.config import settings
+from twiggy.domain import Dish
+from twiggy.errors import ToolError
+from twiggy.lifecycle import can_cancel, derive_status
+from twiggy.money import fmt
+from twiggy.pricing import compute_totals, eta_minutes, haversine_km, is_high_value, travel_minutes
+from twiggy.rules import check_dish, effective_veg_type, unverifiable_allergens
+from twiggy.schemas import (
+    CartLine,
+    CartView,
+    DishOut,
+    MenuResult,
+    OrderOut,
+    PreviewResult,
+    RestaurantOut,
+    SearchResult,
+    TrackResult,
+)
+
+MAX_QTY_PER_DISH = 20
+
+
+# ---------------------------------------------------------------- helpers
+def _dish(row: dict) -> Dish:
+    return Dish(row["id"], row["restaurant_id"], row["name"], row["veg_type"], row["jain_friendly"],
+                row["spice_level"], tuple(row["allergens"]), row["price_paise"],
+                row["prep_minutes"], float(row["rating"]))
+
+
+def _dish_out(d: Dish, km: float) -> DishOut:
+    return DishOut(id=d.id, name=d.name, veg_type=effective_veg_type(d),
+                   jain_friendly=d.jain_friendly, spice_level=d.spice_level,
+                   allergens=list(d.allergens), price_paise=d.price_paise, price=fmt(d.price_paise),
+                   prep_minutes=d.prep_minutes, eta_minutes=eta_minutes(d.prep_minutes, km),
+                   rating=d.rating)
+
+
+def _km(user_or_loc, r: dict) -> float:
+    lat, lng = user_or_loc
+    return haversine_km(lat, lng, r["lat"], r["lng"])
+
+
+def _user_loc(user: dict) -> tuple[float, float]:
+    return user["address_lat"], user["address_lng"]
+
+
+def _restaurant_out(r: dict, km: float, dishes: list[DishOut] | None = None) -> RestaurantOut:
+    return RestaurantOut(id=r["id"], name=r["name"], city=r["city"], cuisine=r["cuisine"],
+                         rating=float(r["rating"]), price_band=r["price_band"], is_open=r["is_open"],
+                         description=r["description"], distance_km=round(km, 1),
+                         matching_dishes=dishes or [])
+
+
+def _get_restaurant(conn, restaurant_id: str) -> dict:
+    r = conn.execute("SELECT * FROM restaurants WHERE id=%s", (restaurant_id,)).fetchone()
+    if not r:
+        raise ToolError("RESTAURANT_NOT_FOUND",
+                        f"No restaurant with id '{restaurant_id}'. Ids look like 'R001'; "
+                        "use search_restaurants to find valid ids.")
+    return r
+
+
+def _now(conn):
+    return conn.execute("SELECT now() AS n").fetchone()["n"]
+
+
+def _dish_matches(d: Dish, *, veg_only, query, max_price, min_spice, max_spice) -> bool:
+    if veg_only and effective_veg_type(d) != "veg":
+        return False
+    if query and not all(tok in d.name.lower() for tok in query.lower().split()):
+        return False
+    if max_price is not None and d.price_paise > max_price * 100:
+        return False
+    if min_spice is not None and d.spice_level < min_spice:
+        return False
+    return not (max_spice is not None and d.spice_level > max_spice)
+
+
+# ---------------------------------------------------------------- catalogue
+def search_restaurants(conn, user, *, city=None, cuisine=None, veg_only=False, dish_query=None,
+                       max_price_rupees=None, min_rating=None, max_eta_minutes=None,
+                       min_spice=None, max_spice=None, include_closed=False, sort="rating",
+                       limit=5) -> SearchResult:
+    profile = profile_of(user)
+    limit = max(1, min(int(limit), 10))
+    city = (city or user["city"]).strip()
+    loc = _user_loc(user)
+    rows = conn.execute("SELECT * FROM restaurants WHERE lower(city)=lower(%s)", (city,)).fetchall()
+    notes: list[str] = []
+    if not rows:
+        cities = [r["city"] for r in conn.execute("SELECT DISTINCT city FROM restaurants ORDER BY 1")]
+        raise ToolError("UNKNOWN_CITY", f"No restaurants in '{city}'. Cities: {cities}.")
+    if rows[0]["city"].lower() != user["city"].lower():
+        loc = (sum(r["lat"] for r in rows) / len(rows), sum(r["lng"] for r in rows) / len(rows))
+        notes.append(f"Searching {rows[0]['city']}, not the user's city; ETAs measured from its centre.")
+    if cuisine:
+        rows = [r for r in rows if cuisine.lower() in r["cuisine"].lower()]
+    if min_rating is not None:
+        rows = [r for r in rows if float(r["rating"]) >= min_rating]
+    if not include_closed:
+        rows = [r for r in rows if r["is_open"]]
+    dish_rows = conn.execute("SELECT * FROM dishes WHERE restaurant_id = ANY(%s)",
+                             ([r["id"] for r in rows],)).fetchall()
+    by_rest: dict[str, list[Dish]] = {}
+    for dr in dish_rows:
+        by_rest.setdefault(dr["restaurant_id"], []).append(_dish(dr))
+    found = []
+    for r in rows:
+        km = _km(loc, r)
+        ok = [d for d in by_rest.get(r["id"], [])
+              if check_dish(profile, d) is None
+              and _dish_matches(d, veg_only=veg_only, query=dish_query, max_price=max_price_rupees,
+                                min_spice=min_spice, max_spice=max_spice)
+              and (max_eta_minutes is None or eta_minutes(d.prep_minutes, km) <= max_eta_minutes)]
+        if ok:
+            ok.sort(key=lambda d: (-d.rating, d.price_paise))
+            found.append((r, km, ok))
+    keyf = {"rating": lambda t: (-float(t[0]["rating"]), t[1]),
+            "eta": lambda t: min(d.prep_minutes for d in t[2]) + travel_minutes(t[1]),
+            "price": lambda t: min(d.price_paise for d in t[2])}.get(sort, None)
+    if keyf is None:
+        raise ToolError("BAD_SORT", "sort must be one of: rating, eta, price.")
+    found.sort(key=keyf)
+    out = [_restaurant_out(r, km, [_dish_out(d, km) for d in ok[:5]]) for r, km, ok in found[:limit]]
+    if unverifiable_allergens(profile):
+        notes.append("Allergens without dataset tags are only checked by dish name: "
+                     f"{sorted(unverifiable_allergens(profile))}. Tell the user this cannot be fully verified.")
+    if not out:
+        notes.append("No restaurant matched every filter and the user's diet/allergens. "
+                     "Relax one filter (price, ETA, spice, cuisine) and retry.")
+    return SearchResult(count=len(found), restaurants=out, notes=notes)
+
+
+def get_menu(conn, user, *, restaurant_id, veg_only=False, query=None, max_price_rupees=None,
+             min_spice=None, max_spice=None) -> MenuResult:
+    r = _get_restaurant(conn, restaurant_id)
+    profile = profile_of(user)
+    km = _km(_user_loc(user), r)
+    dishes = [_dish(x) for x in conn.execute(
+        "SELECT * FROM dishes WHERE restaurant_id=%s ORDER BY id", (restaurant_id,))]
+    safe = [d for d in dishes if check_dish(profile, d) is None]
+    shown = [d for d in safe if _dish_matches(d, veg_only=veg_only, query=query,
+                                              max_price=max_price_rupees, min_spice=min_spice,
+                                              max_spice=max_spice)]
+    notes = []
+    if not r["is_open"]:
+        notes.append("This restaurant is closed right now and cannot take orders.")
+    if len(safe) < len(dishes):
+        notes.append(f"{len(dishes) - len(safe)} dishes are hidden because they conflict with the "
+                     "user's diet or allergens; they cannot be ordered.")
+    return MenuResult(restaurant=_restaurant_out(r, km), dishes=[_dish_out(d, km) for d in shown],
+                      hidden_unsafe_count=len(dishes) - len(safe), notes=notes)
+
+
+# ---------------------------------------------------------------- cart
+def _load_cart(conn, user_id, lock=False):
+    cart = conn.execute(f"SELECT * FROM carts WHERE user_id=%s{' FOR UPDATE' if lock else ''}",
+                        (user_id,)).fetchone()
+    if not cart:
+        return None, []
+    items = conn.execute(
+        """SELECT d.*, ci.qty FROM cart_items ci JOIN dishes d ON d.id=ci.dish_id
+           WHERE ci.user_id=%s ORDER BY d.id""", (user_id,)).fetchall()
+    return cart, items
+
+
+def _lines(items, profile=None) -> list[CartLine]:
+    out = []
+    for it in items:
+        d = _dish(it)
+        v = check_dish(profile, d) if profile else None
+        out.append(CartLine(dish_id=d.id, name=d.name, quantity=it["qty"],
+                            unit_price_paise=d.price_paise,
+                            line_total_paise=d.price_paise * it["qty"],
+                            blocked_reason=v.message if v else None))
+    return out
+
+
+def view_cart(conn, user) -> CartView:
+    cart, items = _load_cart(conn, user["id"])
+    if not cart or not items:
+        return CartView(empty=True, version=cart["version"] if cart else 0)
+    r = _get_restaurant(conn, cart["restaurant_id"])
+    lines = _lines(items, profile_of(user))
+    t = compute_totals([(ln.unit_price_paise, ln.quantity) for ln in lines])
+    km = _km(_user_loc(user), r)
+    warnings = []
+    if not r["is_open"]:
+        warnings.append(f"{r['name']} is closed; this cart cannot be ordered.")
+    for ln in lines:
+        if ln.blocked_reason:
+            warnings.append(f"{ln.name}: {ln.blocked_reason} Remove it (add_to_cart quantity 0, mode 'set').")
+    if user["budget_paise"] and t.total_paise > user["budget_paise"]:
+        warnings.append(f"Total {fmt(t.total_paise)} is above the user's budget {fmt(user['budget_paise'])}.")
+    if is_high_value(t.total_paise):
+        warnings.append("Total is above Rs 2,000: placing it needs an extra explicit confirmation.")
+    return CartView(empty=False, restaurant_id=r["id"], restaurant_name=r["name"],
+                    is_open=r["is_open"], lines=lines, subtotal_paise=t.subtotal_paise,
+                    fees_paise=t.fees_paise, total_paise=t.total_paise, total=fmt(t.total_paise),
+                    eta_minutes=eta_minutes(max(i["prep_minutes"] for i in items), km),
+                    version=cart["version"], warnings=warnings)
+
+
+def add_to_cart(conn, user, *, dish_id, quantity=1, mode="add", replace_cart=False) -> CartView:
+    if mode not in ("add", "set"):
+        raise ToolError("BAD_MODE", "mode must be 'add' (increase quantity) or 'set' (exact quantity).")
+    if not isinstance(quantity, int) or quantity < 0 or quantity > MAX_QTY_PER_DISH:
+        raise ToolError("BAD_QUANTITY", f"quantity must be an integer 0..{MAX_QTY_PER_DISH}.")
+    if quantity == 0 and mode == "add":
+        raise ToolError("BAD_QUANTITY", "quantity 0 only makes sense with mode 'set' (removes the dish).")
+    uid = user["id"]
+    conn.execute("INSERT INTO carts(user_id) VALUES (%s) ON CONFLICT DO NOTHING", (uid,))
+    cart, items = _load_cart(conn, uid, lock=True)
+    existing = {i["id"]: i["qty"] for i in items}
+    if quantity == 0:  # removal is always safe
+        if dish_id not in existing:
+            raise ToolError("DISH_NOT_IN_CART", f"{dish_id} is not in the cart; view_cart shows what is.")
+        conn.execute("DELETE FROM cart_items WHERE user_id=%s AND dish_id=%s", (uid, dish_id))
+    else:
+        row = conn.execute("SELECT * FROM dishes WHERE id=%s", (dish_id,)).fetchone()
+        if not row:
+            raise ToolError("DISH_NOT_FOUND", f"No dish '{dish_id}'. Ids look like 'D0001'; "
+                            "get a valid id from get_menu or search_restaurants.")
+        dish = _dish(row)
+        v = check_dish(profile_of(user), dish)          # I2 + I3: blocked before touching the cart
+        if v:
+            raise ToolError(v.code, v.message, dish_id=dish_id)
+        r = _get_restaurant(conn, dish.restaurant_id)
+        if not r["is_open"]:                              # I4 at add time
+            raise ToolError("RESTAURANT_CLOSED", f"{r['name']} is closed and cannot take orders. "
+                            "Pick a dish from an open restaurant.")
+        if items and cart["restaurant_id"] != dish.restaurant_id:
+            if not replace_cart:
+                raise ToolError("CART_OTHER_RESTAURANT",
+                                "The cart has dishes from another restaurant (one restaurant per "
+                                "order). Ask the user; if they want to switch, call add_to_cart "
+                                "again with replace_cart=true.")
+            conn.execute("DELETE FROM cart_items WHERE user_id=%s", (uid,))
+            existing = {}
+        new_qty = existing.get(dish_id, 0) + quantity if mode == "add" else quantity
+        if new_qty > MAX_QTY_PER_DISH:
+            raise ToolError("BAD_QUANTITY", f"At most {MAX_QTY_PER_DISH} of one dish per order "
+                            f"(would be {new_qty}).")
+        conn.execute(
+            """INSERT INTO cart_items(user_id,dish_id,qty) VALUES (%s,%s,%s)
+               ON CONFLICT (user_id,dish_id) DO UPDATE SET qty=EXCLUDED.qty""", (uid, dish_id, new_qty))
+        conn.execute("UPDATE carts SET restaurant_id=%s WHERE user_id=%s", (dish.restaurant_id, uid))
+    left = conn.execute("SELECT count(*) n FROM cart_items WHERE user_id=%s", (uid,)).fetchone()["n"]
+    conn.execute("UPDATE carts SET version=version+1, updated_at=now(),"
+                 " restaurant_id=CASE WHEN %s=0 THEN NULL ELSE restaurant_id END WHERE user_id=%s",
+                 (left, uid))
+    return view_cart(conn, user)
+
+
+# ---------------------------------------------------------------- order guard
+def _cart_hash(restaurant_id: str, lines: list[CartLine]) -> str:
+    payload = json.dumps([restaurant_id, sorted((ln.dish_id, ln.quantity, ln.unit_price_paise)
+                                                for ln in lines)])
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _validate_for_order(conn, user, cart, items):
+    """Re-run EVERY safety check on the live cart (called at preview AND at place: I2,I3,I4)."""
+    if not cart or not items:
+        raise ToolError("CART_EMPTY", "The cart is empty. Add dishes with add_to_cart first.")
+    r = _get_restaurant(conn, cart["restaurant_id"])
+    if not r["is_open"]:
+        raise ToolError("RESTAURANT_CLOSED", f"{r['name']} is closed and cannot take orders.")
+    profile = profile_of(user)
+    for it in items:
+        v = check_dish(profile, _dish(it))
+        if v:
+            raise ToolError(v.code, v.message + " Remove it from the cart "
+                            "(add_to_cart quantity 0, mode 'set').", dish_id=it["id"])
+    return r
+
+
+def preview_order(conn, user, *, max_total_rupees=None) -> PreviewResult:
+    cart, items = _load_cart(conn, user["id"], lock=True)
+    r = _validate_for_order(conn, user, cart, items)
+    lines = _lines(items)
+    t = compute_totals([(ln.unit_price_paise, ln.quantity) for ln in lines])
+    if max_total_rupees is not None and t.total_paise > int(max_total_rupees) * 100:
+        raise ToolError("OVER_REQUEST_BUDGET",
+                        f"Total {fmt(t.total_paise)} (items {fmt(t.subtotal_paise)} + fees "
+                        f"{fmt(t.fees_paise)}) exceeds the user's limit of Rs {int(max_total_rupees)}. "
+                        "Remove or swap items for cheaper ones, then preview again.",
+                        total_paise=t.total_paise)
+    reasons = []
+    if is_high_value(t.total_paise):
+        reasons.append("the total is above Rs 2,000")
+    if user["budget_paise"] and t.total_paise > user["budget_paise"]:
+        reasons.append(f"the total is above the user's budget of {fmt(user['budget_paise'])}")
+    km = _km(_user_loc(user), r)
+    eta = eta_minutes(max(i["prep_minutes"] for i in items), km)
+    # one live confirmation per user: invalidate any earlier unused ones
+    conn.execute("UPDATE confirmations SET expires_at=now() WHERE user_id=%s AND used_at IS NULL "
+                 "AND expires_at>now()", (user["id"],))
+    cid = "cf_" + secrets.token_urlsafe(16)
+    ttl = settings.confirmation_ttl_seconds
+    row = conn.execute(
+        """INSERT INTO confirmations(id,user_id,cart_hash,total_paise,requires_extra,expires_at)
+           VALUES (%s,%s,%s,%s,%s, now() + make_interval(secs => %s)) RETURNING expires_at""",
+        (cid, user["id"], _cart_hash(r["id"], lines), t.total_paise, bool(reasons), ttl)).fetchone()
+    extra = "; ".join(reasons) or None
+    nxt = ("Show this cart, the total and the ETA to the user and ask for an explicit yes. Only after "
+           "the user says yes, call place_order with this confirmation_id.")
+    if extra:
+        nxt += (f" Because {extra}, ask the user a SECOND time and only then call place_order with "
+                "acknowledge_high_value=true.")
+    return PreviewResult(confirmation_id=cid, expires_at=row["expires_at"], expires_in_seconds=ttl,
+                         restaurant_id=r["id"], restaurant_name=r["name"], lines=lines,
+                         subtotal_paise=t.subtotal_paise, fees_paise=t.fees_paise,
+                         total_paise=t.total_paise, total=fmt(t.total_paise), eta_minutes=eta,
+                         delivery_address=user["address_text"],
+                         requires_extra_confirmation=bool(reasons), extra_confirmation_reason=extra,
+                         next_step=nxt)
+
+
+def place_order(conn, user, *, confirmation_id, acknowledge_high_value=False) -> OrderOut:
+    invalid = ToolError("INVALID_CONFIRMATION",
+                        "Unknown confirmation_id. Call preview_order, show the user the preview, "
+                        "and use the confirmation_id it returns.")
+    if not isinstance(confirmation_id, str) or len(confirmation_id) > 100:
+        raise invalid
+    c = conn.execute("SELECT * FROM confirmations WHERE id=%s AND user_id=%s FOR UPDATE",
+                     (confirmation_id, user["id"])).fetchone()
+    if not c:                                  # also covers another user's id: no existence leak
+        raise invalid
+    if c["used_at"] is not None:
+        raise ToolError("CONFIRMATION_ALREADY_USED",
+                        "This confirmation was already used"
+                        + (f" and produced order {c['order_id']}" if c["order_id"] else "")
+                        + ". No new order was created. Use track_order to see it.",
+                        order_id=str(c["order_id"]) if c["order_id"] else None)
+    if c["expires_at"] <= _now(conn):
+        raise ToolError("CONFIRMATION_EXPIRED", "This confirmation expired (or was replaced by a "
+                        "newer preview). Call preview_order again and re-confirm with the user.")
+    cart, items = _load_cart(conn, user["id"], lock=True)
+    r = _validate_for_order(conn, user, cart, items)
+    lines = _lines(items)
+    if _cart_hash(r["id"], lines) != c["cart_hash"]:
+        raise ToolError("CART_CHANGED", "The cart changed after it was previewed. Call preview_order "
+                        "again, show the user the new total and get a fresh confirmation.")
+    t = compute_totals([(ln.unit_price_paise, ln.quantity) for ln in lines])
+    if t.total_paise != c["total_paise"]:
+        raise ToolError("CART_CHANGED", "Prices changed since the preview. Call preview_order again.")
+    if c["requires_extra"] and not acknowledge_high_value:
+        raise ToolError("NEEDS_EXTRA_CONFIRMATION",
+                        "This order is above Rs 2,000 or over the user's budget. Ask the user to "
+                        "confirm AGAIN explicitly, then call place_order with the same "
+                        "confirmation_id and acknowledge_high_value=true.")
+    km = _km(_user_loc(user), r)
+    eta = eta_minutes(max(i["prep_minutes"] for i in items), km)
+    oid = conn.execute(
+        """INSERT INTO orders(user_id,restaurant_id,status,subtotal_paise,fees_paise,total_paise,
+             eta_minutes,address_text,address_lat,address_lng,confirmation_id)
+           VALUES (%s,%s,'PLACED',%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+        (user["id"], r["id"], t.subtotal_paise, t.fees_paise, t.total_paise, eta,
+         user["address_text"], user["address_lat"], user["address_lng"], confirmation_id)
+    ).fetchone()["id"]
+    for ln in lines:
+        conn.execute("INSERT INTO order_items(order_id,dish_id,name,unit_paise,qty) VALUES (%s,%s,%s,%s,%s)",
+                     (oid, ln.dish_id, ln.name, ln.unit_price_paise, ln.quantity))
+    conn.execute("UPDATE confirmations SET used_at=now(), order_id=%s WHERE id=%s", (oid, confirmation_id))
+    conn.execute("DELETE FROM cart_items WHERE user_id=%s", (user["id"],))
+    conn.execute("UPDATE carts SET restaurant_id=NULL, version=version+1, updated_at=now() "
+                 "WHERE user_id=%s", (user["id"],))
+    return _order_out(conn, conn.execute("SELECT * FROM orders WHERE id=%s", (oid,)).fetchone())
+
+
+# ---------------------------------------------------------------- orders
+def _order_out(conn, o: dict) -> OrderOut:
+    items = conn.execute(
+        """SELECT oi.*, d.prep_minutes FROM order_items oi JOIN dishes d ON d.id=oi.dish_id
+           WHERE oi.order_id=%s ORDER BY oi.dish_id""", (o["id"],)).fetchall()
+    r = conn.execute("SELECT name FROM restaurants WHERE id=%s", (o["restaurant_id"],)).fetchone()
+    now = _now(conn)
+    status = derive_status(o["placed_at"], now, o["eta_minutes"], max(i["prep_minutes"] for i in items),
+                           o["cancelled_at"] is not None, settings.sim_seconds_per_min)
+    elapsed_sim_min = (now - o["placed_at"]).total_seconds() / settings.sim_seconds_per_min
+    remaining = 0 if status in ("DELIVERED", "CANCELLED") else max(0, round(o["eta_minutes"] - elapsed_sim_min))
+    return OrderOut(
+        order_id=str(o["id"]), status=status, restaurant_id=o["restaurant_id"], restaurant_name=r["name"],
+        lines=[CartLine(dish_id=i["dish_id"], name=i["name"], quantity=i["qty"],
+                        unit_price_paise=i["unit_paise"], line_total_paise=i["unit_paise"] * i["qty"])
+               for i in items],
+        subtotal_paise=o["subtotal_paise"], fees_paise=o["fees_paise"], total_paise=o["total_paise"],
+        total=fmt(o["total_paise"]), eta_minutes=o["eta_minutes"], eta_remaining_minutes=remaining,
+        placed_at=o["placed_at"], cancellable=can_cancel(status), delivery_address=o["address_text"])
+
+
+def _get_order(conn, user, order_id, lock=False):
+    try:
+        oid = uuid.UUID(str(order_id))
+    except ValueError:
+        oid = None
+    row = conn.execute(f"SELECT * FROM orders WHERE id=%s AND user_id=%s{' FOR UPDATE' if lock else ''}",
+                       (oid, user["id"])).fetchone() if oid else None
+    if not row:  # same answer for 'does not exist' and 'belongs to someone else' (I5)
+        raise ToolError("ORDER_NOT_FOUND", "No such order for this user. Use track_order without an "
+                        "order_id to see the latest order.")
+    return row
+
+
+def track_order(conn, user, *, order_id=None) -> TrackResult:
+    recent = [str(r["id"]) for r in conn.execute(
+        "SELECT id FROM orders WHERE user_id=%s ORDER BY placed_at DESC LIMIT 5", (user["id"],))]
+    if order_id is None:
+        if not recent:
+            raise ToolError("ORDER_NOT_FOUND", "This user has no orders yet.")
+        order_id = recent[0]
+    return TrackResult(order=_order_out(conn, _get_order(conn, user, order_id)), recent_order_ids=recent)
+
+
+def cancel_order(conn, user, *, order_id) -> OrderOut:
+    o = _get_order(conn, user, order_id, lock=True)
+    cur = _order_out(conn, o)
+    if cur.status == "CANCELLED":
+        return cur                                   # idempotent
+    if not cur.cancellable:
+        raise ToolError("ORDER_NOT_CANCELLABLE",
+                        f"Order is {cur.status}; orders can only be cancelled before they go out for "
+                        "delivery (PLACED, ACCEPTED or PREPARING).", status=cur.status)
+    conn.execute("UPDATE orders SET cancelled_at=now(), status='CANCELLED' WHERE id=%s", (o["id"],))
+    return _order_out(conn, conn.execute("SELECT * FROM orders WHERE id=%s", (o["id"],)).fetchone())
+
+
+__all__ = [
+    "add_to_cart",
+    "cancel_order",
+    "get_menu",
+    "place_order",
+    "preview_order",
+    "search_restaurants",
+    "track_order",
+    "view_cart",
+]
