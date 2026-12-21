@@ -18,3 +18,9 @@ def test_mcp_initialize_and_list_tools():
         r = c.post("/mcp", headers=hdr, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         names = [t["name"] for t in r.json()["result"]["tools"]]
         assert "search_restaurants" in names
+
+
+def test_root_landing_page():
+    with TestClient(create_app()) as c:
+        r = c.get("/")
+        assert r.status_code == 200 and "Twiggy" in r.text
