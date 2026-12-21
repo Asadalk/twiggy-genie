@@ -7,7 +7,11 @@ class Settings(BaseSettings):
 
     database_url: str = ""
     groq_api_key: str = ""
-    llm_model: str = ""
+    llm_model: str = "openai/gpt-oss-120b"
+    llm_fallback_model: str = "openai/gpt-oss-20b"
+    # estimated $ per 1M tokens, used only for cost reporting (verify against Groq pricing)
+    llm_price_in_per_m: float = 0.15
+    llm_price_out_per_m: float = 0.60
     token_hash_pepper: str = "dev-only-pepper"
     jwt_secret: str = "dev-only-secret"
     db_schema: str = ""
