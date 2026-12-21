@@ -90,7 +90,7 @@ def _dish_matches(d: Dish, *, veg_only, query, max_price, min_spice, max_spice) 
 
 
 # ---------------------------------------------------------------- catalogue
-def search_restaurants(conn, user, *, city=None, cuisine=None, veg_only=False, dish_query=None,
+def search_restaurants(conn, user, *, city=None, name=None, cuisine=None, veg_only=False, dish_query=None,
                        max_price_rupees=None, min_rating=None, max_eta_minutes=None,
                        min_spice=None, max_spice=None, include_closed=False, sort="rating",
                        limit=5) -> SearchResult:
@@ -106,6 +106,17 @@ def search_restaurants(conn, user, *, city=None, cuisine=None, veg_only=False, d
     if rows[0]["city"].lower() != user["city"].lower():
         loc = (sum(r["lat"] for r in rows) / len(rows), sum(r["lng"] for r in rows) / len(rows))
         notes.append(f"Searching {rows[0]['city']}, not the user's city; ETAs measured from its centre.")
+    if name:
+        wanted = name.strip().lower()
+        matched = [r for r in rows if wanted in r["name"].lower()]
+        if not matched:
+            import difflib
+            everyone = conn.execute("SELECT id, name, city FROM restaurants").fetchall()
+            close = difflib.get_close_matches(name, [r["name"] for r in everyone], n=3, cutoff=0.6)
+            sugg = [f"{r['name']} ({r['id']}, {r['city']})" for r in everyone if r["name"] in close]
+            notes.append(f"No restaurant named like '{name}' in {rows[0]['city']}."
+                         + (f" Did you mean: {'; '.join(sugg)}? Ask the user which one." if sugg else ""))
+        rows = matched
     if cuisine:
         rows = [r for r in rows if cuisine.lower() in r["cuisine"].lower()]
     if min_rating is not None:

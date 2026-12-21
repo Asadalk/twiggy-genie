@@ -145,3 +145,11 @@ def test_search_filters_open_rating_eta_price():
     assert closed.count >= res.count
     assert code_of(lambda: call(service.search_restaurants, u, sort="chaos")) == "BAD_SORT"
     assert code_of(lambda: call(service.search_restaurants, u, city="Atlantis")) == "UNKNOWN_CITY"
+
+
+def test_search_by_restaurant_name_and_suggestions():
+    u = mkuser("nonveg", city="Hyderabad")
+    hit = call(service.search_restaurants, u, name="spice house", include_closed=True, limit=10)
+    assert hit.restaurants and all("spice house" in r.name.lower() for r in hit.restaurants)
+    miss = call(service.search_restaurants, mkuser("nonveg", city="Bengaluru"), name="Spice House 7")
+    assert miss.count == 0 and any("Did you mean" in n for n in miss.notes)

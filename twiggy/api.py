@@ -1,16 +1,19 @@
 """REST API: accounts, profile, the evaluation token endpoint, and cart/order reads for the web UI."""
 import hashlib
 import hmac
+import json
 from datetime import timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
 
-from twiggy import auth, tools
+from twiggy import agent, auth, tools
 from twiggy.config import settings
 from twiggy.db import connect
 from twiggy.errors import ToolError
+from twiggy.llm import GroqLLM, LLMError
 from twiggy.rules import normalize_allergens
 
 router = APIRouter(prefix="/api")
@@ -165,3 +168,21 @@ def order(order_id: str, user: CurrentUser) -> dict:
         return tools.call_tool(user, "track_order", {"order_id": order_id}).model_dump(mode="json")
     except ToolError as e:
         raise _err(e, 404) from None
+
+
+class ChatIn(BaseModel):
+    messages: list[dict] = Field(max_length=60)
+
+
+@router.post("/chat")
+async def chat(body: ChatIn, user: CurrentUser) -> StreamingResponse:
+    """Genie: server-sent events. The client sends the plain text history; the server owns the
+    cart, the profile and the confirmation state (nothing security-relevant comes from the client)."""
+    async def events():
+        try:
+            async for ev in agent.chat_turn(user, body.messages, GroqLLM()):
+                yield f"data: {json.dumps(ev, ensure_ascii=False, default=str)}\n\n"
+        except LLMError as e:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
