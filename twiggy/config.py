@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     llm_model: str = ""
     token_hash_pepper: str = "dev-only-pepper"
     jwt_secret: str = "dev-only-secret"
+    db_schema: str = ""
+    sim_seconds_per_min: float = 10.0
+    confirmation_ttl_seconds: int = 300
     public_base_url: str = "http://localhost:8000"
 
 
