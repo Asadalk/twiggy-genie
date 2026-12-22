@@ -9,6 +9,9 @@ import tempfile
 
 import pytest
 
+# a random secret for this run: tests must never use the real one, and a fresh clone has none
+os.environ["TOKEN_HASH_PEPPER"] = secrets.token_hex(32)
+
 from twiggy.config import settings
 
 

@@ -39,7 +39,7 @@ Checked by hand with v2.20 against the live server on 2026-12-22: it connected a
 ## Dev
 ```
 uv sync
-cp .env.example .env        # fill in DATABASE_URL etc.
+cp .env.example .env        # fill in DATABASE_URL, GROQ_API_KEY and TOKEN_HASH_PEPPER (the file says how)
 uv run python -m twiggy.seed   # migrate + seed 120 restaurants / 3000 dishes
 uv run pytest               # starts a throwaway local Postgres; never touches your DB
 uv run uvicorn twiggy.main:app --reload
