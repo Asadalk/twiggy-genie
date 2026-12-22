@@ -54,8 +54,8 @@ def token(http, headers=None):
 
 
 def test_fresh_tokens_do_not_get_around_the_chat_limit(http):
-    codes = [http.post("/api/chat", json=HELLO, headers=token(http) | ip(1)).status_code for _ in range(22)]
-    assert codes == [200] * 20 + [429] * 2 and Scripted.calls == 20
+    codes = [http.post("/api/chat", json=HELLO, headers=token(http) | ip(1)).status_code for _ in range(62)]
+    assert codes == [200] * 60 + [429] * 2 and Scripted.calls == 60
     r = http.post("/api/chat", json=HELLO, headers=token(http) | ip(1))
     assert r.json()["detail"]["error"] == "rate_limited" and int(r.headers["Retry-After"]) >= 1
     assert http.post("/api/chat", json=HELLO, headers=token(http) | ip(2)).status_code == 200       # others unaffected
@@ -123,9 +123,10 @@ def test_signup_limit(http):
     assert [signup(http, f"s{i}@example.com", 90).status_code for i in range(21)] == [200] * 20 + [429]
 
 
-def test_mcp_and_tokens_are_not_throttled_for_the_judges(http):
+def test_mcp_and_tokens_are_not_throttled_for_the_judges(http, monkeypatch):
     """15 tasks from one address: a fresh token each and a burst of tool calls, right after the chat limit was hit."""
-    for _ in range(21):
+    monkeypatch.setattr(limits, "CHAT_PER_IP", [limits.Limit("chat-min", 2, 365 * 86400)])
+    for _ in range(3):
         http.post("/api/chat", json=HELLO, headers=token(http) | ip(1))
     h = {"Accept": "application/json, text/event-stream"} | ip(1)
 
@@ -142,7 +143,7 @@ def test_window_ends_and_the_numbers_are_the_documented_ones():
     limits.hit(one, "k")
     time.sleep(1.1)
     limits.hit(one, "k")                                   # a new window: allowed again
-    assert REAL == [(20, 60), (200, 3600), (15, 60)]
+    assert REAL == [(60, 60), (200, 3600), (15, 60)]
 
 
 def test_a_no_that_hits_the_rate_limit_still_cancels(http, monkeypatch):

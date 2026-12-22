@@ -21,7 +21,8 @@ class Limit:
     seconds: int
 
 
-CHAT_PER_IP = [Limit("chat-min", 20, 60), Limit("chat-hour", 200, 3600)]
+# per IP is generous: judges may share one network. Per user stays low.
+CHAT_PER_IP = [Limit("chat-min", 60, 60), Limit("chat-hour", 200, 3600)]
 CHAT_PER_USER = [Limit("chat-user-min", 15, 60)]
 LOGIN_FAILS_PER_IP = [Limit("login-ip", 20, 900)]
 LOGIN_FAILS_PER_EMAIL = [Limit("login-email", 10, 900)]
