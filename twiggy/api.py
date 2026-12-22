@@ -10,11 +10,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
 
 from twiggy import agent, auth, tools
+from twiggy.allergens import normalize_allergens
 from twiggy.config import settings
 from twiggy.db import connect
 from twiggy.errors import ToolError
 from twiggy.llm import GroqLLM, LLMError
-from twiggy.rules import normalize_allergens
 
 router = APIRouter(prefix="/api")
 
@@ -71,7 +71,7 @@ CurrentUser = Annotated[dict, Depends(current_user)]
 
 def _public(user: dict) -> dict:
     return {"id": str(user["id"]), "email": user["email"], "name": user["name"], "diet": user["diet"],
-            "allergens": user["allergens"], "city": user["city"], "address": user["address_text"],
+            "allergens": sorted(auth.profile_of(user).allergens), "city": user["city"], "address": user["address_text"],
             "budget": user["budget_paise"] // 100 if user["budget_paise"] else None}
 
 

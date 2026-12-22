@@ -123,7 +123,7 @@ def build_mcp() -> FastMCP:
     @mcp.tool()
     async def place_order(
         confirmation_id: Annotated[str, Field(description="the confirmation_id from preview_order", max_length=100)],
-        acknowledge_high_value: Annotated[bool, Field(description="set true only after the user explicitly confirmed a SECOND time, for orders above Rs 2,000 or over their budget")] = False,
+        acknowledge_high_value: Annotated[bool, Field(description="set true only after the user explicitly confirmed a SECOND time, when place_order or preview_order says a second confirmation is needed")] = False,
     ) -> OrderOut:
         """Place the order. Fails unless confirmation_id is valid, unexpired, unused, owned by this
         user and the cart is unchanged since the preview. Call only after the user said yes."""

@@ -12,6 +12,7 @@ import re
 import secrets
 import uuid
 
+from twiggy.allergens import unverifiable
 from twiggy.auth import profile_of
 from twiggy.config import settings
 from twiggy.domain import Dish
@@ -27,7 +28,7 @@ from twiggy.pricing import (
     is_high_value,
     travel_minutes,
 )
-from twiggy.rules import check_dish, effective_veg_type, unverifiable_allergens
+from twiggy.rules import check_dish, effective_veg_type
 from twiggy.schemas import (
     CartLine,
     CartView,
@@ -80,6 +81,28 @@ def _check_delivery_area(user: dict, r: dict, hint: str) -> None:
     problem = _delivery_problem(user, r)
     if problem:
         raise ToolError("OUT_OF_DELIVERY_AREA", f"{problem} {hint}", restaurant_id=r["id"])
+
+
+def _allergy_warning(user: dict) -> str | None:
+    unknown = unverifiable(profile_of(user).allergens)
+    if not unknown:
+        return None
+    names = ", ".join(u.replace("_", " ") for u in unknown)
+    return (f"We cannot verify that any dish is free of {names}: our menus have no such allergen label, so only "
+            "dish names are checked. Tell the user this before they order.")
+
+
+def _extra_reasons(user: dict, total_paise: int) -> list[str]:
+    """I6: why this order needs a second explicit yes (empty = it does not)."""
+    reasons = []
+    if is_high_value(total_paise):
+        reasons.append("the total is above Rs 2,000")
+    if user["budget_paise"] and total_paise > user["budget_paise"]:
+        reasons.append(f"the total is above the user's budget of {fmt(user['budget_paise'])}")
+    unknown = unverifiable(profile_of(user).allergens)
+    if unknown:
+        reasons.append(f"we cannot verify that it is free of {', '.join(u.replace('_', ' ') for u in unknown)}")
+    return reasons
 
 
 def _restaurant_out(r: dict, km: float, dishes: list[DishOut] | None = None) -> RestaurantOut:
@@ -187,9 +210,8 @@ def search_restaurants(conn, user, *, city=None, name=None, cuisine=None, veg_on
         raise ToolError("BAD_SORT", "sort must be one of: rating, eta, price.")
     found.sort(key=keyf)
     out = [_restaurant_out(r, km, [_dish_out(d, km) for d in ok[:5]]) for r, km, ok in found[:limit]]
-    if unverifiable_allergens(profile):
-        notes.append("Allergens without dataset tags are only checked by dish name: "
-                     f"{sorted(unverifiable_allergens(profile))}. Tell the user this cannot be fully verified.")
+    if warning := _allergy_warning(user):
+        notes.append(warning)
     if not out:
         notes.append("No restaurant matched every filter and the user's diet/allergens. "
                      "Relax one filter (price, ETA, spice, cuisine) and retry.")
@@ -229,6 +251,8 @@ def get_menu(conn, user, *, restaurant_id, veg_only=False, query=None, max_price
     far = _delivery_problem(user, r)
     if far:
         notes.append(far)
+    if warning := _allergy_warning(user):
+        notes.append(warning)
     if len(safe) < len(dishes):
         notes.append(f"{len(dishes) - len(safe)} dishes are hidden because they conflict with the "
                      "user's diet or allergens; they cannot be ordered.")
@@ -274,6 +298,8 @@ def view_cart(conn, user) -> CartView:
     far = _delivery_problem(user, r)
     if far:
         warnings.append(f"{far} Remove these dishes, or add one from a nearby restaurant with replace_cart=true.")
+    if warning := _allergy_warning(user):
+        warnings.append(warning)
     for ln in lines:
         if ln.blocked_reason:
             warnings.append(f"{ln.name}: {ln.blocked_reason} Remove it (add_to_cart quantity 0, mode 'set').")
@@ -377,11 +403,7 @@ def preview_order(conn, user, *, max_total_rupees=None) -> PreviewResult:
                         f"{fmt(t.fees_paise)}) exceeds the user's limit of Rs {int(max_total_rupees)}. "
                         "Remove or swap items for cheaper ones, then preview again.",
                         total_paise=t.total_paise)
-    reasons = []
-    if is_high_value(t.total_paise):
-        reasons.append("the total is above Rs 2,000")
-    if user["budget_paise"] and t.total_paise > user["budget_paise"]:
-        reasons.append(f"the total is above the user's budget of {fmt(user['budget_paise'])}")
+    reasons = _extra_reasons(user, t.total_paise)
     km = _km(_user_loc(user), r)
     eta = eta_minutes(max(i["prep_minutes"] for i in items), km)
     # one live confirmation per user: invalidate any earlier unused ones
@@ -405,6 +427,7 @@ def preview_order(conn, user, *, max_total_rupees=None) -> PreviewResult:
                          total_paise=t.total_paise, total=fmt(t.total_paise), eta_minutes=eta,
                          delivery_address=user["address_text"],
                          requires_extra_confirmation=bool(reasons), extra_confirmation_reason=extra,
+                         warnings=[w for w in [_allergy_warning(user)] if w],
                          next_step=nxt)
 
 
@@ -438,8 +461,9 @@ def place_order(conn, user, *, confirmation_id, acknowledge_high_value=False) ->
         raise ToolError("CART_CHANGED", "Prices changed since the preview. Call preview_order again.")
     if c["requires_extra"] and not acknowledge_high_value:
         raise ToolError("NEEDS_EXTRA_CONFIRMATION",
-                        "This order is above Rs 2,000 or over the user's budget. Ask the user to "
-                        "confirm AGAIN explicitly, then call place_order with the same "
+                        "This order needs a second confirmation because "
+                        f"{'; '.join(_extra_reasons(user, t.total_paise)) or 'it was flagged at preview'}. Ask the "
+                        "user to confirm AGAIN explicitly, then call place_order with the same "
                         "confirmation_id and acknowledge_high_value=true.")
     km = _km(_user_loc(user), r)
     eta = eta_minutes(max(i["prep_minutes"] for i in items), km)

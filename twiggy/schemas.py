@@ -84,6 +84,7 @@ class PreviewResult(BaseModel):
     delivery_address: str
     requires_extra_confirmation: bool
     extra_confirmation_reason: str | None = None
+    warnings: list[str] = Field(default=[], description="tell these to the user before asking for a yes")
     next_step: str
 
 

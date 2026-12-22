@@ -22,6 +22,7 @@ import anyio
 from mcp.server.fastmcp.exceptions import ToolError as McpToolError
 
 from twiggy import service
+from twiggy.auth import profile_of
 from twiggy.config import settings
 from twiggy.db import connect
 from twiggy.llm import LLMError
@@ -45,7 +46,8 @@ HOW TO ORDER
    ETA from the server, so write only ONE short friendly line (no prices, no item list) and STOP.
    Never call place_order in the same turn as preview_order. If the user changes anything, preview again.
    (When the user answers yes to a preview, the app places the order itself.)
-4. If place_order says the order needs an extra confirmation (above ₹2,000 or over budget), tell the
+4. If place_order says the order needs an extra confirmation (above ₹2,000, over budget, or an allergy we
+   cannot verify), tell the
    user why and ask them to confirm once more. Do not try to bypass it.
 
 WHEN TO ASK vs ACT
@@ -201,7 +203,7 @@ def _system_message(user: dict, st: TurnState) -> str:
              f"dishes must add up to at most ₹{max(st.limit_rupees - 30, 0)}. The app enforces this; "
              "choose dishes that fit." if st.limit_rupees else "")
     return (SYSTEM_PROMPT + limit + f"\nUSER PROFILE (from the server): diet={user['diet']}, "
-            f"allergens={user['allergens'] or 'none'}, city={user['city']}, budget={budget}."
+            f"allergens={sorted(profile_of(user).allergens) or 'none'}, city={user['city']}, budget={budget}."
             f"\nCURRENT CART: {cart_txt}\n{pend}")
 
 
@@ -234,7 +236,9 @@ async def _exec_tool(user: dict, st: TurnState, name: str, args: dict) -> tuple[
     except McpToolError as e:
         msg = str(e).removeprefix(f"Error executing tool {name}: ")
         m = re.match(r"\[([A-Z_]+)\]", msg)
-        return False, {"error": m.group(1) if m else "ERROR", "message": msg}, m.group(1) if m else "ERROR"
+        why = re.search(r"second confirmation because (.+?)\. Ask", msg)
+        return False, {"error": m.group(1) if m else "ERROR", "message": msg,
+                       "reason": why.group(1) if why else ""}, m.group(1) if m else "ERROR"
     finally:
         current_user.reset(token)
     data = res[1] if isinstance(res, tuple) else res
@@ -335,8 +339,8 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         if ok:
             text = render_order(payload)
         elif code == "NEEDS_EXTRA_CONFIRMATION":
-            text = ("This order is above ₹2,000 or over your budget, so I need one more explicit "
-                    "confirmation. Do you really want me to place it? (yes / no)")
+            text = (f"I need one more explicit confirmation, because {payload['reason']}. "
+                    "Do you really want me to place it? (yes / no)")
         else:
             text = f"I couldn't place the order: {payload['message']}"
         yield {"type": "token", "text": text}

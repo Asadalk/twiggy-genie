@@ -3,8 +3,9 @@ from pathlib import Path
 
 import pytest
 
+from twiggy.allergens import KNOWN_ALLERGENS, normalize_allergens, unverifiable
 from twiggy.domain import Dish, Profile
-from twiggy.rules import check_dish, normalize_allergens, unverifiable_allergens
+from twiggy.rules import check_dish
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 
@@ -23,7 +24,7 @@ def test_allergen_tag_blocks():
 
 
 def test_allergen_aliases_and_case():
-    assert normalize_allergens(["Peanuts", " NUTS ", "Milk", "shrimp"]) == {
+    assert normalize_allergens(["Peanuts", " tree NUTS ", "Milk", "shrimp"]) == {
         "peanut", "tree_nut", "dairy", "shellfish"}
 
 
@@ -35,7 +36,7 @@ def test_missing_tag_but_name_implies_allergen_blocks():
 
 def test_unknown_allergen_matched_by_name_and_reported():
     p = P("veg", ["sesame"])
-    assert unverifiable_allergens(p) == {"sesame"}
+    assert unverifiable(p.allergens) == ["sesame"]
     assert check_dish(p, mk("Sesame Noodles")).code == "ALLERGEN"
     assert check_dish(p, mk("Idli Sambar")) is None
 
@@ -83,3 +84,49 @@ def test_dataset_diet_guarantee_every_dish():
             assert check_dish(P("eggetarian"), d) is not None, d.id
         if not (d.veg_type == "veg" and d.jain_friendly):
             assert check_dish(P("jain"), d) is not None, d.id
+
+
+# Red-team finding B1: these spellings were ignored, so tagged dishes could be ordered.
+SPELLINGS = {
+    "tree_nut": ["tree_nut", "tree_nuts", "tree-nuts", "Tree Nuts", "treenuts", "cashew", "cashews", "almonds", "walnuts",
+                 "pistachio", "cashew nuts", "kaju", "nuts", "allergic to almonds", "nut allergy"],
+    "peanut": ["peanut", "peanuts", "peanut allergy", "ground nut", "groundnuts", "peanut, dairy", "nuts", "peanut butter",
+               "severe peanut allergy", "no peanuts", "dairy/peanut", "soy and peanuts", "PEANUT_BUTTER"],
+    "dairy": ["dairy", "dairy products", "ghee", "curd", "casein", "lactose intolerance", "lactose-intolerant", "butter",
+              "paneer", "milk", "dairy-free", "yoghurt", "peanut, dairy", "cheeses"],
+    "soy": ["soy", "soya", "soybeans", "soy sauce", "soya bean", "tofu"],
+    "egg": ["egg", "eggs", "egg whites", "mayonnaise"],
+    "shellfish": ["shellfish", "shell fish", "crabs", "crustaceans", "prawns", "seafood"],
+    "gluten": ["gluten", "maida", "wheat flour", "celiac", "coeliac disease", "wheat", "gluten-free", "rava"],
+}
+
+
+@pytest.mark.parametrize("tag,word", [(t, w) for t, ws in SPELLINGS.items() for w in ws])
+def test_every_spelling_blocks_every_tagged_dish_in_the_dataset(tag, word):
+    p = P("nonveg", [word])
+    assert tag in p.allergens
+    assert not [d.id for d in _all_dishes() if tag in d.allergens and check_dish(p, d) is None]
+
+
+def test_seafood_blocks_fish_fry_which_has_no_tag():
+    fish = [d for d in _all_dishes() if d.name.startswith("Fish Fry")]
+    assert fish and all(check_dish(P("nonveg", ["seafood"]), d) for d in fish)
+
+
+def test_every_allergen_value_in_the_dataset_is_known():
+    intents = json.loads((DATA / "intents.json").read_text(encoding="utf8"))
+    tags = {a for d in _all_dishes() for a in d.allergens} | {
+        a for i in intents for a in i["profile"].get("allergens", [])}
+    assert tags == KNOWN_ALLERGENS
+    assert all(normalize_allergens([t]) == {t} for t in tags)
+
+
+@pytest.mark.parametrize("word,expected", [
+    ("peanut butter", {"peanut"}), ("almond milk", {"tree_nut"}), ("cashew nuts", {"tree_nut"}),   # not over-broad
+    ("none", set()), ("N/A", set()), ("no allergies", set()), ("", set()),
+    ("sesame", {"sesame"}), ("sesame peanuts", {"sesame", "peanut"}), ("coconut", {"coconut"}),  # never lost
+    ("citrus", {"citrus"}), ("\u0924\u093f\u0932", {"\u0924\u093f\u0932"}),
+])
+def test_normalize_edges_and_idempotence(word, expected):
+    once = normalize_allergens([word])
+    assert once == expected and normalize_allergens(once) == once

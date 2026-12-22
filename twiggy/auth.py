@@ -8,10 +8,10 @@ import hmac
 import secrets
 from datetime import UTC, datetime, timedelta
 
+from twiggy.allergens import normalize_allergens
 from twiggy.config import settings
 from twiggy.domain import DIETS, Profile
 from twiggy.errors import ToolError
-from twiggy.rules import normalize_allergens
 
 
 def hash_password(password: str) -> str:
@@ -87,4 +87,5 @@ def user_for_token(conn, token: str) -> dict | None:
 
 
 def profile_of(user: dict) -> Profile:
-    return Profile(user["diet"], frozenset(user["allergens"]))
+    # normalise again on read: rows saved before the vocabulary grew hold words like 'tree_nuts'
+    return Profile(user["diet"], normalize_allergens(user["allergens"]))

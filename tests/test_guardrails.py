@@ -263,3 +263,29 @@ def test_browsing_another_city_says_it_cannot_deliver():
     assert any("cannot deliver" in n for n in call(service.search_restaurants, u, city="Delhi").notes)
     assert any("cannot be ordered" in n for n in call(service.get_menu, u, restaurant_id="R003").notes)
     assert not any("cannot deliver" in n for n in call(service.search_restaurants, u).notes)
+
+
+# ---- unknown allergens: warn everywhere + second yes (owner's decision, red-team B1)
+def test_unknown_allergen_warns_on_every_step_and_needs_a_second_yes():
+    u = mkuser("veg", ["sesame"])
+    assert any("sesame" in n for n in call(service.search_restaurants, u).notes)
+    assert any("sesame" in n for n in call(service.get_menu, u, restaurant_id="R001").notes)
+    assert any("sesame" in w for w in cart_add(u, "D0001").warnings)
+    p = call(service.preview_order, u)
+    assert any("sesame" in w for w in p.warnings) and p.requires_extra_confirmation
+    with pytest.raises(ToolError) as e:
+        call(service.place_order, u, confirmation_id=p.confirmation_id)
+    assert e.value.code == "NEEDS_EXTRA_CONFIRMATION" and "sesame" in e.value.message
+    assert n_orders(u) == 0
+
+
+def test_known_allergen_does_not_nag():
+    u = mkuser("veg", ["cashews"])
+    assert cart_add(u, "D0001").warnings == [] and not call(service.preview_order, u).requires_extra_confirmation
+
+
+def test_profile_saved_before_the_fix_is_protected_too():
+    u = mkuser("nonveg", city="Mumbai")
+    sql("update users set allergens='{tree_nuts}' where id=%s", u["id"])        # as stored by the old code
+    u = sql("select * from users where id=%s", u["id"])[0]
+    assert code_of(lambda: cart_add(u, "D1700")) == "ALLERGEN"                  # the reviewer's exact repro

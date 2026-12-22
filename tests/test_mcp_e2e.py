@@ -208,3 +208,9 @@ async def test_out_of_area_dish_refused_over_mcp_even_after_a_profile_move(base_
         assert err and "OUT_OF_DELIVERY_AREA" in text
         err, text = await call(s, "place_order", confirmation_id=pv["confirmation_id"])
         assert err and "OUT_OF_DELIVERY_AREA" in text
+
+
+async def test_tree_nuts_spelling_blocks_over_mcp(base_url):
+    async with session(base_url, token(base_url, diet="nonveg", allergens=["tree_nuts"], city="Mumbai", budget=5000)) as s:
+        err, text = await call(s, "add_to_cart", dish_id="D1700")
+        assert err and "ALLERGEN" in text and "tree_nut" in text
