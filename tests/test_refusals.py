@@ -82,9 +82,10 @@ async def test_added_after_the_user_agrees(answer):
 async def test_not_added_when_the_answer_is_not_a_yes(answer):
     u, h, _, _ = await refused()
     ev, _ = await chat(u, h, answer, push())
-    assert adds(ev) == [ASK_FIRST] and cart(u) == []
-    if answer == "why?":                              # and it stays open until they do agree
-        assert adds((await chat(u, h, "yes", push()))[0]) == [ADDED]
+    assert adds(ev) == ([] if answer == "why?" else [ASK_FIRST]) and cart(u) == []
+    if answer == "why?":                              # and it stays open until they choose
+        assert adds((await chat(u, h, "hmm", push()))[0]) == [ASK_FIRST]
+        assert adds((await chat(u, h, "mysore masala dosa", push()))[0]) == [ADDED]
 
 
 async def test_yes_covers_only_a_dish_that_was_offered():
@@ -171,8 +172,10 @@ async def test_the_ai_is_told_to_order_the_rest():
 async def test_why_after_a_limit_refusal_gets_the_reason():
     """Live 2026-12-22: 'why?' was answered with 'I only give totals that the app has calculated'."""
     _, h, _, _ = await refused(allergens=[], text="mysore masala dosa under 300", steps=[[call("search_restaurants", dish_query="dosa")], [say("Something else?")]])
-    ev, _ = await chat(mkuser("nonveg"), h, "why?", [[say("Because ₹272 plus ₹30 is ₹302, which exceeds your limit.")]])
-    assert "above your ₹300 limit. Which dish would you like instead?" in ev[-1]["text"] and ev[-1]["text"] == shown_text(ev)
+    for why in ("why?", "But why not??", "why can't I have it"):
+        ev, llm = await chat(mkuser("nonveg"), [dict(m) for m in h], why, [[say("Let me know if you'd like another dish!")]])
+        assert "above your ₹300 limit. Which dish would you like instead?" in ev[-1]["text"] and ev[-1]["text"] == shown_text(ev)
+        assert llm.seen == [] and ev[-1]["memory"]["offer"]                 # answered by code; still waiting for a dish
 
 
 @pytest.mark.parametrize("draft", [

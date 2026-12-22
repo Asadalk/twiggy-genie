@@ -40,7 +40,7 @@ from twiggy.mcp_server import build_mcp, current_user
 from twiggy.memory import clean as clean_memory
 from twiggy.memory import last_memory, said_so_far
 from twiggy.pricing import DELIVERY_FEE_PAISE
-from twiggy.refusals import Request, base_name, food_reason
+from twiggy.refusals import Request, base_name, food_reason, is_why
 from twiggy.restrictions import Rules, chat_rules, named, tighten
 from twiggy.rules import check_dish
 from twiggy.spending import extract_limit_rupees, said_by_user
@@ -604,6 +604,15 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         yield _done_event(st, text, t0)
         return
 
+    at, memory = last_memory(hist)
+    st.request = Request(hist[-1]["content"], hist[at]["content"] if memory["offer"] else None,
+                         cart={ln["dish_id"] for ln in st.cart_summary["lines"]},
+                         earlier=f" {' '.join(words(' . '.join(m['content'] for m in hist)))} ")
+    if is_why(hist[-1]["content"]) and (text := st.request.reason_again()):       # code said no, so code says why
+        yield {"type": "token", "text": text}
+        yield _done_event(st, text, t0)
+        return
+
     unclear = is_unclear(hist[-1]["content"])
     if (unclear or is_negative(hist[-1]["content"])) and (cancelled or question):
         text = ALREADY_ORDERED if st.already_ordered else render_cancelled(st, unclear)
@@ -611,10 +620,6 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         yield _done_event(st, text, t0)
         return
 
-    at, memory = last_memory(hist)
-    st.request = Request(hist[-1]["content"], hist[at]["content"] if memory["offer"] else None,
-                         cart={ln["dish_id"] for ln in st.cart_summary["lines"]},
-                         earlier=f" {' '.join(words(' . '.join(m['content'] for m in hist)))} ")
     await anyio.to_thread.run_sync(lambda: st.request.read(tighten(user, user["chat_rules"]), st.limit_rupees))
     st.evidence.add_payload(st.cart_summary)
     st.money = Money(st.limit_rupees, user["budget_paise"], cart=st.cart_summary, dishes=st.found)
@@ -682,7 +687,7 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
                     st.lead = final_text = ""
                 break                                        # the reason and an offer are added below
             if st.money.replaced and not final_text.strip() and not settled and not gate.bad:
-                final_text = st.request.reason_again() or _render_options(st) if st.found or st.request.reason_again() else render_not_found(user, st) if st.searches else NO_SUM
+                final_text = _render_options(st) if st.found else render_not_found(user, st) if st.searches else NO_SUM
                 yield {"type": "token", "text": final_text}
             if (gate.bad or (empty and st.searches)) and not settled:
                 extra = _render_options(st) if st.found else render_not_found(user, st)

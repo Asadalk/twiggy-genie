@@ -46,6 +46,13 @@ _ADDED_RX = re.compile(r"\badded\b|\bin your cart\b|\bcart (?:now|is)\b|\border 
 _WILL_ADD_RX = re.compile(r"^(?!.*\b(?:if|once|when|which|know|want)\b).*\b(?:let me|i.?ll|i will|i.?m going to) (?:just |go ahead and )?add\b", re.IGNORECASE)
 
 
+_WHY_RX = re.compile(r"(?:but |ok |okay )?why(?: not| is that| so)?(?: can'?t (?:i|you|we)(?: (?:have|order|get|add) (?:it|that|this))?)?")
+
+
+def is_why(text: str) -> bool:
+    return bool(_WHY_RX.fullmatch(" ".join(re.findall(r"[a-z']+", _normal(text)))))
+
+
 def base_name(dish_name: str) -> str:
     return _SIZE_RX.sub("", dish_name)
 
@@ -207,7 +214,7 @@ class Request:
         return " ".join(self.refused.values())
 
     def reason_again(self) -> str:
-        """The reason from our last reply, for a "why?" that the AI answered with a sum of its own."""
+        """The reason from our last reply, for a plain "why?"."""
         first = (self.offered or "").split(". ")[0].rstrip(".")
         return f"{first}. Which dish would you like instead?" if first.startswith("I can't order") else ""
 
