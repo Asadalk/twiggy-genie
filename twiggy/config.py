@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     db_schema: str = ""
     sim_seconds_per_min: float = 10.0
     confirmation_ttl_seconds: int = 300
+    # one chat turn makes about 3-4 LLM calls (~$0.001 each): the site cap is roughly $2 a day
+    llm_daily_calls: int = 2000
+    llm_daily_calls_per_ip: int = 600
     public_base_url: str = "http://localhost:8000"
 
 

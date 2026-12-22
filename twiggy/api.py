@@ -1,6 +1,7 @@
 """REST API: accounts, profile, the evaluation token endpoint, and the commerce routes."""
 import hashlib
 import hmac
+import ipaddress
 import json
 from datetime import timedelta
 from typing import Annotated, Literal
@@ -9,7 +10,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
 
-from twiggy import agent, auth, tools
+from twiggy import agent, auth, limits, tools
 from twiggy.address import address_problem, default_address
 from twiggy.allergens import normalize_allergens
 from twiggy.config import settings
@@ -22,8 +23,9 @@ router = APIRouter(prefix="/api")
 
 Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
 Allergen = Annotated[str, StringConstraints(min_length=1, max_length=30)]
-EVAL_PER_IP_PER_HOUR = 120
-EVAL_GLOBAL_PER_HOUR = 3000
+# generous on purpose: automated judges may create many users quickly from one address
+EVAL_PER_IP_PER_HOUR = 600
+EVAL_GLOBAL_PER_HOUR = 10_000
 
 
 class EvalTokenIn(BaseModel):
@@ -80,7 +82,20 @@ def _public(user: dict) -> dict:
 def _ip_hash(request: Request) -> str:
     fwd = request.headers.get("x-forwarded-for", "")
     ip = fwd.split(",")[0].strip() or (request.client.host if request.client else "unknown")
+    if ":" in ip:                       # one IPv6 customer owns a whole /64: count it as one address
+        try:
+            ip = str(ipaddress.ip_network(f"{ip}/64", strict=False))
+        except ValueError:
+            pass
     return hmac.new(settings.token_hash_pepper.encode(), ip.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def _limit(rules: list[limits.Limit], key: str, what: str) -> None:
+    try:
+        limits.hit(rules, key)
+    except limits.RateLimited as e:
+        raise HTTPException(429, {"error": "rate_limited", "message": f"Too many {what}. Try again in {e.retry_after} seconds."},
+                            headers={"Retry-After": str(e.retry_after)}) from None
 
 
 @router.post("/eval/token")
@@ -106,7 +121,8 @@ def eval_token(body: EvalTokenIn, request: Request) -> dict:
 
 
 @router.post("/auth/signup")
-def signup(body: SignupIn) -> dict:
+def signup(body: SignupIn, request: Request) -> dict:
+    _limit(limits.SIGNUP_PER_IP, _ip_hash(request), "new accounts from this network")
     try:
         with connect() as conn:
             if conn.execute("SELECT 1 FROM users WHERE email=lower(%s)", (body.email,)).fetchone():
@@ -121,7 +137,12 @@ def signup(body: SignupIn) -> dict:
 
 
 @router.post("/auth/login")
-def login(body: LoginIn) -> dict:
+def login(body: LoginIn, request: Request) -> dict:
+    # Only failures count. The attempt is counted BEFORE the password check (parallel guesses cannot slip past)
+    # and given back on success.
+    ip, email = _ip_hash(request), hashlib.sha256(body.email.lower().encode()).hexdigest()[:32]
+    _limit(limits.LOGIN_FAILS_PER_IP, ip, "failed logins")
+    _limit(limits.LOGIN_FAILS_PER_EMAIL, email, "failed logins")
     with connect() as conn:
         u = conn.execute("SELECT id, password_hash FROM users WHERE email=lower(%s)",
                          (body.email,)).fetchone()
@@ -131,6 +152,8 @@ def login(body: LoginIn) -> dict:
         if not (u and ok):
             raise HTTPException(401, {"error": "bad_credentials", "message": "Wrong email or password."})
         token = auth.issue_token(conn, str(u["id"]), "web", ttl=timedelta(days=30))
+    limits.refund(limits.LOGIN_FAILS_PER_IP, ip)
+    limits.refund(limits.LOGIN_FAILS_PER_EMAIL, email)
     return {"token": token}
 
 
@@ -271,12 +294,16 @@ class ChatIn(BaseModel):
 
 
 @router.post("/chat")
-async def chat(body: ChatIn, user: CurrentUser) -> StreamingResponse:
+def chat(body: ChatIn, request: Request, user: CurrentUser) -> StreamingResponse:
     """Genie: server-sent events. The client sends the plain text history; the server owns the
     cart, the profile and the confirmation state (nothing security-relevant comes from the client)."""
+    ip = _ip_hash(request)
+    _limit(limits.CHAT_PER_IP, ip, "chat messages")
+    _limit(limits.CHAT_PER_USER, str(user["id"]), "chat messages")
+
     async def events():
         try:
-            async for ev in agent.chat_turn(user, body.messages, GroqLLM()):
+            async for ev in agent.chat_turn(user, body.messages, limits.MeteredLLM(GroqLLM(), ip)):
                 yield f"data: {json.dumps(ev, ensure_ascii=False, default=str)}\n\n"
         except LLMError as e:
             yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"

@@ -142,7 +142,7 @@ async function send(text) {
   try {
     const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + state.token }, body: JSON.stringify({ messages: state.history }) });
     if (r.status === 401) { logout(); return; }
-    if (!r.ok) throw new Error("Genie is unavailable (" + r.status + ")");
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail?.message || "Genie is unavailable (" + r.status + ")");
     const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
     for (;;) {
       const { value, done } = await rd.read(); if (done) break;
