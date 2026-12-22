@@ -95,15 +95,15 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 (`evals/judge.py`) that decides from the raw dataset and the database, never from the agent's own rules.
 It costs about $0.14. Results land in `evals/results/`.
 
-| Latest full run (`run21_v1_0_1.json`, 2026-12-22; one search fix was made after it) | |
+| Latest full run (`run22_v1_0_1.json`, 2026-12-22, on the v1.0.1 code) | |
 |---|---|
-| **Task success** | **39/40**; the five runs before it: 38, 40, 40, 40 and 38 of 40 |
+| **Task success** | **39/40**; the five recorded runs before it: 39, 38, 40, 40 and 40 of 40 |
 | Useless agent that always answers "What?" or an error (baseline) | 0/40 |
 | Agent that searches once, then says "Sorry, I can't do that" / lists eight common dishes / also asks one stock question | **17/40 / 18/40 / 23/40** |
 | Constraint violations (allergen, diet, budget, confirmation, price, ₹2,000, injection, closed, city) | 0 |
 | Avg tool calls per intent | 2.95 |
-| Latency per intent, p50 / p95 (agent time, local DB, 8 at a time) | 3.2s / 5.0s |
-| Tokens / cost (estimated at configured rates) | 941,838 / $0.1501 |
+| Latency per intent, p50 / p95 (agent time, local DB, 8 at a time) | 2.3s / 5.6s |
+| Tokens / cost (estimated at configured rates) | 971,458 / $0.1540 |
 
 **Read this honestly:** the score moves by a point or two between runs because the LLM is not deterministic. Early runs reported
 40/40, but a red-team review showed that the judge was too lenient: an agent that only returned errors passed 22/40. With the

@@ -142,6 +142,10 @@ question that helps to find food. The question is arguably fine; we did not loos
 | 19 | + N5, N10, long chats (v1.0) | 40/40 |
 | 20 | + chat rules in code, sums in code | 38/40: #20 was a new bug (nothing found, but the user got a remark about totals), fixed; #1 gave up searching |
 | 21 | + that fix | 39/40: #2 searched for a dish called "lunch" twice and gave up; meal words are now ignored in searches |
+| 22 | + that fix (v1.0.1) | 39/40: #3 (prawn curry, shellfish allergy) asked "shall I look for something else?" without saying why; 6 of 6 repeats passed |
+
+One more full run on the v1.0.1 code came right before run 22. A wrong `--out` path lost its result file; its log showed one failed
+intent (#1, gave up searching). The runner now refuses such a path before it calls the AI.
 
 ### Red-team findings that the eval could not see (fixed 2026-12-22, each with a test that failed before)
 | Finding | What happened | Why the eval missed it |
