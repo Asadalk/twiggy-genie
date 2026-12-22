@@ -125,7 +125,7 @@ function previewCard(p) {
     ${p.requires_extra_confirmation ? `<div class="warn">⚠ ${esc(p.extra_confirmation_reason)}: I'll ask you to confirm twice.</div>` : ""}
     <div class="row"><button class="ok">Yes, place order</button><button class="no">No / change</button></div>`;
   $(".ok", c).onclick = () => { if (!state.busy) send("yes"); };
-  $(".no", c).onclick = () => { if (!state.busy) { $("#input").focus(); $("#input").placeholder = "What would you like to change?"; } };
+  $(".no", c).onclick = () => { if (!state.busy) send("no"); };
   box().append(c); scroll();
 }
 function staleCards() { $$(".card:not(.placed) .row").forEach((r) => r.remove()); }
@@ -176,7 +176,9 @@ async function send(text) {
     if (final) state.history.push({ role: "assistant", content: final, confirmation_id: cid });
     else if (cur) state.history.push({ role: "assistant", content: cur.dataset.raw || "" });
     saveHistory();
-  } catch (e) { thinking.remove(); bot("Sorry: " + e.message, "err"); state.history.pop(); }
+  } catch (e) {                                      // keep the user's message: a "no" must not vanish because a call failed
+    thinking.remove(); bot("Sorry: " + e.message, "err"); saveHistory();
+  }
   finally { state.busy = false; $("#send").disabled = false; $("#input").focus(); await Promise.all([refreshCart(), refreshOrder()]); }
 }
 

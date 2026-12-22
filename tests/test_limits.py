@@ -143,3 +143,15 @@ def test_window_ends_and_the_numbers_are_the_documented_ones():
     time.sleep(1.1)
     limits.hit(one, "k")                                   # a new window: allowed again
     assert REAL == [(20, 60), (200, 3600), (15, 60)]
+
+
+def test_a_no_that_hits_the_rate_limit_still_cancels(http, monkeypatch):
+    me = token(http) | ip(30)
+    http.post("/api/cart/items", headers=me, json={"dish_id": "D0001"})
+    pv = http.post("/api/orders/preview", headers=me, json={}).json()
+    monkeypatch.setattr(limits, "CHAT_PER_USER", [limits.Limit("none-left", 0, 86400)])
+    msgs = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": agent.render_preview(pv),
+            "confirmation_id": pv["confirmation_id"]}, {"role": "user", "content": "no, cancel that"}]
+    assert http.post("/api/chat", headers=me, json={"messages": msgs}).status_code == 429
+    r = http.post("/api/orders", headers=me, json={"confirmation_id": pv["confirmation_id"]})
+    assert r.status_code == 409 and r.json()["detail"]["error"] == "CONFIRMATION_EXPIRED"

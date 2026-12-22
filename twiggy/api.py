@@ -304,8 +304,12 @@ def chat(body: ChatIn, request: Request, user: CurrentUser) -> StreamingResponse
     """Genie: server-sent events. The client sends the plain text history; the server owns the
     cart, the profile and the confirmation state (nothing security-relevant comes from the client)."""
     ip = _ip_hash(request)
-    _limit(limits.CHAT_PER_IP, ip, "chat messages")
-    _limit(limits.CHAT_PER_USER, str(user["id"]), "chat messages")
+    try:
+        _limit(limits.CHAT_PER_IP, ip, "chat messages")
+        _limit(limits.CHAT_PER_USER, str(user["id"]), "chat messages")
+    except HTTPException:
+        agent.cancel_pending(user, body.messages)          # a refused "no" is still a no
+        raise
 
     async def events():
         try:

@@ -13,6 +13,8 @@ What CODE decides (the LLM cannot override these):
       server's numbers, not from LLM prose.
   G4  Dish and restaurant names: only ones a tool returned are shown (twiggy.grounding), and searching stops
       after a fixed number of tries with a plain "I couldn't find it" written by code.
+  G5  Any message that is not a clear yes cancels the preview shown in this chat BEFORE the LLM is called, so an AI
+      failure cannot lose a "no". A plain "no"/"cancel" is also answered by code.
 Server-side guardrails (allergen/diet/closed/budget) apply underneath regardless of any of this.
 """
 import json
@@ -107,6 +109,20 @@ def is_affirmative(text: str) -> bool:
     return bool(_CLEAR_YES_RX.fullmatch(" ".join(re.findall(r"[a-z]+", t))))
 
 
+_NO_RX = re.compile(r"(?:(?:no|nope|nah|not|never ?mind|stop|cancel|forget it|leave it|nahi|nahin|mat karo|rehne do"
+                    r"|(?:cancel|stop|drop) (?:it|that|this|(?:the|this|that) (?:order|preview))"
+                    r"|(?:i )?(?:dont|do not) (?:place|order|confirm|do|want)(?: (?:it|that|this|(?:the|this|that) order))?) ?){1,3}")
+_NO_FILLER = frozenset(["actually", "just", "please", "ok", "okay", "oh", "sorry", "thanks", "thank", "you", "now", "so", "then", "hey", "genie"])
+
+
+def is_negative(text: str) -> bool:
+    """A plain "no" or "cancel" and nothing else. "no, make it two" is a change, which the LLM handles."""
+    t = text.lower().replace("'", "").replace("\u2019", "")
+    if "?" in t or any(ch.isdigit() or (ch.isalpha() and not ch.isascii()) for ch in t):
+        return False
+    return bool(_NO_RX.fullmatch(" ".join(w for w in re.findall(r"[a-z]+", t) if w not in _NO_FILLER)))
+
+
 _CUR = r"(?:rs\.?|inr|rupees|₹)"
 _NUM = r"(?P<n>\d{1,3}(?:,\d{2,3})+|\d+)(?!\d)(?P<dec>\.\d+)?\s*(?P<mult>k|thousand|hundred|lakh)?\b"
 _NOT_MONEY = (r"(?!\s*(?:(?:-|–|to)\s*\d+\s*)?(?:min|mins|minute|minutes|hr|hrs|hour|hours|km|kms|kilometers?|people|persons?"
@@ -156,6 +172,7 @@ def extract_limit_rupees(hist: list[dict]) -> int | None:
 class TurnState:
     started_at: object = None
     pending_confirmation_id: str | None = None      # the preview our last message asked about, if still valid
+    preview_cancelled: bool = False                  # this message was not a clear yes, so code cancelled the preview
     already_ordered: bool = False                    # ...or it was used: the order exists
     asked_about: str | None = None                   # the preview THIS reply asks about (goes into the done event)
     second_confirm_pending: bool = False
@@ -244,9 +261,9 @@ def _system_message(user: dict, st: TurnState) -> str:
     cart_txt = "empty" if cart["empty"] else json.dumps({
         "restaurant": cart["restaurant_name"], "total": cart["total"], "lines": [
             {"dish_id": ln["dish_id"], "name": ln["name"], "qty": ln["quantity"]} for ln in cart["lines"]]})
-    pend = ("A preview was already shown and is awaiting the user's answer. If the user said yes, call "
-            "place_order. If they want changes, edit the cart and preview again."
-            if st.pending_confirmation_id else "No preview is pending.")
+    pend = ("The preview you showed was cancelled, because the user did not answer with a clear yes. Nothing was ordered. "
+            "Apply their change or answer them; to order, call preview_order again."
+            if st.preview_cancelled else "No preview is pending.")
     budget = f"₹{user['budget_paise'] // 100}" if user["budget_paise"] else "not set"
     limit = (f"\nSPENDING LIMIT for this order: ₹{st.limit_rupees} TOTAL including the ₹30 delivery fee, so the "
              f"dishes must add up to at most ₹{max(st.limit_rupees - 30, 0)}. The app enforces this; "
@@ -357,7 +374,11 @@ def _render_options(st: TurnState) -> str:
 
 def _order_question(hist: list[dict]) -> tuple[str | None, str | None]:
     """(the order question our previous message ENDED with, the confirmation id it was about)."""
-    prev = next((m for m in reversed(hist[:-1]) if m["role"] == "assistant"), None)
+    before = hist[:-1]
+    while before and before[-1]["role"] == "user" and is_affirmative(before[-1]["content"]):
+        before = before[:-1]                  # the same yes sent again after a network error
+    # directly before: a "no" in between (even one that got no reply) means the question is no longer open
+    prev = before[-1] if before and before[-1]["role"] == "assistant" else None
     end = prev["content"].rstrip() if prev else ""
     question = next((q for q in (PREVIEW_QUESTION, SECOND_QUESTION) if end.endswith(q)), None)
     return question, prev.get("confirmation_id") if question else None
@@ -404,6 +425,29 @@ def _done_event(st, text, t0) -> dict:
             "confirmation_id": st.asked_about}
 
 
+def cancel_pending(user: dict, history: list[dict]) -> bool:
+    """Unless the last message is a clear yes, cancel the previews shown in this chat. True if one was still open.
+    Also called when a message is refused by the rate limit."""
+    hist = clean_history(history)
+    if not hist or hist[-1]["role"] != "user" or is_affirmative(hist[-1]["content"]):
+        return False
+    ids = [m["confirmation_id"] for m in hist if "confirmation_id" in m]
+    # a client that sent our question without its id: we cannot tell which preview, so all of them
+    everything = not ids and _order_question(hist)[0] is not None
+    if not ids and not everything:
+        return False
+    with connect() as c:
+        return c.execute("UPDATE confirmations SET expires_at=now() WHERE user_id=%s AND used_at IS NULL AND "
+                         "expires_at>now() AND (%s OR id=ANY(%s))", (user["id"], everything, ids)).rowcount > 0
+
+
+def render_cancelled(st: TurnState) -> str:
+    c = st.cart_summary
+    n = sum(ln["quantity"] for ln in c["lines"])
+    cart = f" Your cart still has {n} item{'s' if n != 1 else ''} ({c['total']} with delivery)." if n else ""
+    return f"Okay, I have not placed that order.{cart} What would you like instead?"
+
+
 ALREADY_ORDERED = "That order was already placed, so I did not order anything new. Ask me to track it, or tell me to cancel it."
 
 
@@ -435,7 +479,9 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         yield {"type": "error", "message": "The last message must be from the user."}
         return
     question, shown_id = _order_question(hist)
+    cancelled = await anyio.to_thread.run_sync(lambda: cancel_pending(user, hist))      # first of all: G5
     st = await anyio.to_thread.run_sync(lambda: _load_state(user, shown_id))
+    st.preview_cancelled = cancelled
     st.latest_user_affirmative = is_affirmative(hist[-1]["content"])
     st.asked_to_confirm = question is not None
     st.second_confirm_pending = st.second_confirm_pending and question == SECOND_QUESTION
@@ -469,6 +515,12 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         yield _done_event(st, text, t0)
         return
 
+    if is_negative(hist[-1]["content"]) and (cancelled or question):
+        text = ALREADY_ORDERED if st.already_ordered else render_cancelled(st)
+        yield {"type": "token", "text": text}
+        yield _done_event(st, text, t0)
+        return
+
     st.evidence.add_payload(st.cart_summary)
     for m in hist:                       # the user's own words, and earlier replies (already checked when sent)
         st.evidence.add_text(m["content"])
@@ -493,7 +545,7 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
                     st.usage["prompt"] += val["prompt_tokens"]
                     st.usage["completion"] += val["completion_tokens"]
         except LLMError as e:           # degrade to a clean message; cart/orders stay consistent
-            yield {"type": "error", "message": f"{e}. Your cart is unchanged by this failure; please retry."}
+            yield {"type": "error", "message": f"{e}. Nothing was ordered and your cart is unchanged by this failure; please retry."}
             return
         if ready := gate.finish():
             shown = True

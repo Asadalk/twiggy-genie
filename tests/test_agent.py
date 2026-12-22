@@ -82,7 +82,7 @@ async def test_yes_in_later_turn_places_with_the_real_pending_confirmation():
     assert ev[-1]["order_placed"] and orders(u) == 1
 
 
-@pytest.mark.parametrize("answer", ["make it two", "yes but make it two", "no", "hmm let me think", "wait"])
+@pytest.mark.parametrize("answer", ["make it two", "yes but make it two", "no, two please", "hmm let me think", "wait"])
 async def test_non_yes_replies_never_place(answer):
     u = mkuser("veg")
     await turn(u, [{"role": "user", "content": "dosa"}], [
@@ -115,11 +115,20 @@ async def test_high_value_needs_a_second_yes_and_llm_cannot_set_the_flag():
     assert orders(u) == 0
     h2 = [*h1, asked(u, SECOND_Q),
           {"role": "user", "content": "no actually cancel"}]
-    ev, _ = await turn(u, h2, [[call("place_order", confirmation_id="x")], [say("ok")]])
-    assert results(ev)[0][1] is False and orders(u) == 0
     h3 = [*h2[:-1], {"role": "user", "content": "yes I'm sure"}]
     ev, _ = await turn(u, h3, [[call("place_order", confirmation_id="x")], [say("Placed")]])
     assert results(ev) == [("place_order", True, None)] and orders(u) == 1
+
+
+async def test_no_to_the_second_question_cancels():
+    u = mkuser("veg")
+    chat = await shown_dosa(u, qty=7)
+    ev, _ = await turn(u, [*chat, YES], [])
+    chat += [YES, reply(ev), {"role": "user", "content": "no actually cancel"}]
+    ev, llm = await turn(u, chat, [])
+    assert llm.seen == [] and "not placed" in ev[-1]["text"]
+    ev, _ = await turn(u, [*chat[:-1], YES], [])                                  # an old copy of the chat
+    assert orders(u) == 0
 
 
 async def test_server_guardrail_still_applies_under_the_agent():
@@ -424,3 +433,89 @@ async def test_the_llm_never_sees_confirmation_ids():
     chat = await shown_dosa(u)
     _, llm = await turn(u, [*chat, {"role": "user", "content": "is it spicy?"}], [[say("A little.")]])
     assert all(set(m) == {"role", "content"} for m in llm.seen[0][:4]) and "cf_" not in json.dumps(llm.seen[0][:4])
+
+
+# ---- red-team 2, N2: a "no" is final, whatever happens to the AI call
+class DeadLLM:
+    async def stream(self, messages, tools):
+        from twiggy.llm import LLMError
+        raise LLMError("The AI service is not available right now")
+        yield  # pragma: no cover
+
+
+async def turn_with_dead_llm(u, hist):
+    return [e async for e in agent.chat_turn(u, hist, DeadLLM())]
+
+
+def live(u):
+    return sql("select count(*) n from confirmations where user_id=%s and used_at is null and expires_at>now()", u["id"])[0]["n"]
+
+
+@pytest.mark.parametrize("answer", ["no", "No, cancel that", "cancel", "don't place it", "nope, never mind", "nahi",
+                                    "actually make it two", "no wait, is it spicy?", "hmm"])
+@pytest.mark.parametrize("then", ["ok", "yes"])
+async def test_no_survives_a_failed_ai_call(answer, then):
+    """Live repro: "no, cancel that", the AI failed, "ok" placed the order."""
+    u = mkuser("veg")
+    chat = await shown_dosa(u)
+    chat.append({"role": "user", "content": answer})
+    await turn_with_dead_llm(u, chat)
+    assert live(u) == 0
+    await turn_with_dead_llm(u, [*chat, {"role": "user", "content": then}])
+    assert orders(u) == 0
+
+
+@pytest.mark.parametrize("answer", ["no", "cancel", "No thanks!", "no, cancel the order", "please stop", "don\u2019t order it"])
+async def test_plain_no_is_answered_by_code(answer):
+    u = mkuser("veg")
+    ev = await turn_with_dead_llm(u, [*await shown_dosa(u), {"role": "user", "content": answer}])
+    assert ev[-1]["type"] == "done" and "not placed" in ev[-1]["text"] and "1 item" in ev[-1]["text"]
+    assert live(u) == orders(u) == 0
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("no", True), ("cancel it", True), ("Nah, forget it", True), ("not now", True), ("no no no", True),
+    ("no onions please", False), ("no, make it two", False), ("cancel?", False), ("cancel my order", False),
+    ("no 2", False), ("yes", False), ("ok thanks", False), ("", False), ("not spicy", False), ("no budget", False)])
+def test_is_negative(text, expected):
+    assert agent.is_negative(text) is expected
+    assert not (agent.is_negative(text) and agent.is_affirmative(text))
+
+
+async def test_no_to_another_question_is_left_to_the_llm():
+    u = mkuser("veg")
+    _, llm = await turn(u, [USER, {"role": "assistant", "content": "Do you want it spicy?"}, {"role": "user", "content": "no"}],
+                        [[say("Mild it is.")]])
+    assert len(llm.seen) == 1
+
+
+async def test_a_no_that_never_reached_us_still_closes_the_question():
+    """Network error: only the client's history knows about the "no"."""
+    u = mkuser("veg")
+    chat = await shown_dosa(u)
+    await turn_with_dead_llm(u, [*chat, {"role": "user", "content": "no"}, {"role": "user", "content": "ok"}])
+    assert orders(u) == 0
+
+
+async def test_yes_sent_twice_after_a_network_error_still_works_once():
+    u = mkuser("veg")
+    chat = await shown_dosa(u)
+    for _ in range(2):
+        ev, _ = await turn(u, [*chat, YES, YES], [])
+    assert orders(u) == 1 and "already placed" in ev[-1]["text"]
+
+
+async def test_no_after_the_order_exists_does_not_claim_nothing_was_ordered():
+    u = mkuser("veg")
+    chat = await shown_dosa(u)
+    await turn(u, [*chat, YES], [])
+    ev, _ = await turn(u, [*chat, {"role": "user", "content": "no"}], [])
+    assert "already placed" in ev[-1]["text"]
+
+
+async def test_no_leaves_a_preview_of_another_client_alone():
+    u = mkuser("veg")
+    chat = await shown_dosa(u)
+    other = elsewhere(u, "preview_order")
+    await turn(u, [*chat, {"role": "user", "content": "no"}], [])
+    assert elsewhere(u, "place_order", confirmation_id=other.confirmation_id).status == "PLACED"
