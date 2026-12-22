@@ -581,3 +581,15 @@ async def test_llm_using_the_profile_budget_as_a_limit_does_not_stick():
     ev, _ = await turn(u, [{"role": "user", "content": "order a dosa"}], [
         [call("add_to_cart", dish_id="D0001")], [call("preview_order", max_total_rupees=300)], [call("preview_order")], [say("ok")]])
     assert ev[-1]["preview_shown"]                         # over the profile budget: a second yes, not a refusal
+
+
+async def test_genie_asks_again_when_a_new_reason_appears_between_the_questions():
+    u = mkuser("veg")
+    chat = await shown_dosa(u, qty=7)
+    ev, _ = await turn(u, [*chat, YES], [])
+    chat += [YES, reply(ev), YES]
+    sql("update users set allergens='{sesame}' where id=%s", u["id"])
+    ev, _ = await turn(u, chat, [])
+    assert orders(u) == 0 and "sesame" in ev[-1]["text"] and ev[-1]["text"].endswith(agent.SECOND_QUESTION)
+    ev, _ = await turn(u, [*chat, reply(ev), YES], [])
+    assert orders(u) == 1

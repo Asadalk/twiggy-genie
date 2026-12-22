@@ -389,3 +389,36 @@ def test_warnings_never_deny_a_label_that_the_menus_have():
         assert "do not recognise" in text and word in text and "no label for" not in text
     assert "did you mean dairy?" in warning("chesee")
     assert "no label for sesame" in warning("sesame", "xyzzy") and "no label for xyzzy" not in warning("sesame", "xyzzy")
+
+
+# ---- red-team 2, N5: the second yes covers only the reasons the user was told
+@pytest.mark.parametrize("change,told", [
+    ("update users set allergens='{sesame}' where id=%s", "sesame"),
+    ("update users set budget_paise=10000 where id=%s", "budget"),
+])
+def test_a_reason_that_appears_between_the_two_questions_is_asked_too(change, told):
+    u = mkuser("veg")
+    cart_add(u, "D0001", 7)                                                            # above Rs 2,000
+    cid = call(service.preview_order, u).confirmation_id
+
+    def place(**kw):
+        with pytest.raises(ToolError) as e:
+            call(service.place_order, u, confirmation_id=cid, **kw)
+        return e.value
+    first = place()
+    assert first.code == "NEEDS_EXTRA_CONFIRMATION" and told not in first.message
+    sql(change, u["id"])
+    second = place(acknowledge_high_value=True)                                        # used to place the order
+    assert second.code == "NEEDS_EXTRA_CONFIRMATION" and told in second.message and "2,000" in second.message
+    assert sql("select count(*) n from orders where user_id=%s", u["id"])[0]["n"] == 0
+    o = call(service.place_order, u, confirmation_id=cid, acknowledge_high_value=True)  # now they were told
+    assert o.status == "PLACED"
+
+
+def test_a_reason_that_disappears_does_not_ask_again():
+    u = mkuser("veg", budget=300)
+    cart_add(u, "D0001", 7)
+    cid = call(service.preview_order, u).confirmation_id
+    assert code_of(lambda: call(service.place_order, u, confirmation_id=cid)) == "NEEDS_EXTRA_CONFIRMATION"
+    sql("update users set budget_paise=900000 where id=%s", u["id"])
+    assert call(service.place_order, u, confirmation_id=cid, acknowledge_high_value=True).status == "PLACED"

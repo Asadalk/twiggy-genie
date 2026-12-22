@@ -504,14 +504,18 @@ def place_order(conn, user, *, confirmation_id, acknowledge_high_value=False) ->
     # I6, two separate steps: the first call is always refused, whatever flag it carries. now() is the start of
     # this request, so a request sent before (or together with) the question cannot be its answer.
     asked = c["extra_asked_at"] is not None and c["extra_asked_at"] < _now(conn)
-    # reasons are worked out again here: the user may have lowered the budget after the preview
-    needs_extra = c["requires_extra"] or bool(_extra_reasons(user, t.total_paise))
-    if needs_extra and not (asked and acknowledge_high_value):
-        if c["extra_asked_at"] is None:
-            conn.execute("UPDATE confirmations SET extra_asked_at=clock_timestamp() WHERE id=%s", (c["id"],))
+    # reasons are worked out again here: the user may have changed the budget or allergies after the preview,
+    # or between the two questions. A yes counts only for the reasons they were told.
+    reasons = _extra_reasons(user, t.total_paise)
+    needs_extra = c["requires_extra"] or bool(reasons)
+    new_reason = bool(set(reasons) - set(c["extra_reasons"] or []))
+    if needs_extra and (new_reason or not (asked and acknowledge_high_value)):
+        if c["extra_asked_at"] is None or new_reason:
+            conn.execute("UPDATE confirmations SET extra_asked_at=clock_timestamp(), extra_reasons=%s WHERE id=%s",
+                         (reasons, c["id"]))
         raise ToolError("NEEDS_EXTRA_CONFIRMATION",
                         "This order needs a second confirmation because "
-                        f"{'; '.join(_extra_reasons(user, t.total_paise)) or 'it was flagged at preview'}. Ask the "
+                        f"{'; '.join(reasons) or 'it was flagged at preview'}. Ask the "
                         "user to confirm AGAIN explicitly, then call place_order with the same "
                         "confirmation_id and acknowledge_high_value=true. No order was placed.",
                         keep_writes=True)
