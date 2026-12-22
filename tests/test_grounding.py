@@ -73,7 +73,7 @@ async def test_invented_dish_is_sent_back_and_never_shown():
                                       [say("Sorry, egg fried rice has egg. Jeera Rice is a safe choice.")]])
     assert "chicken fried rice" not in "".join(e.get("text", "") for e in events).lower()
     assert any(m["role"] == "system" and "chicken fried rice" in m["content"] for m in llm.seen[1])   # told what was wrong
-    assert events[-1]["text"].endswith("Jeera Rice is a safe choice.") and events[-1]["text"] == shown_text(events)
+    assert "avoid. Jeera Rice is a safe choice. Would you like that instead?" in events[-1]["text"] and events[-1]["text"] == shown_text(events)
 
 
 async def test_model_that_keeps_inventing_gets_overruled_with_real_dishes():
@@ -88,7 +88,7 @@ async def test_food_question_answered_without_searching_is_sent_back_once():
     u = mkuser("nonveg", ["egg"])
     events, llm = await turn(u, ASK, [[say("Sorry, that has egg.")], [say("Sorry, that has egg.")]])
     assert len(llm.seen) == 2 and "without searching" in llm.seen[1][-1]["content"]
-    assert events[-1]["text"] == "Sorry, that has egg."
+    assert events[-1]["text"].startswith("I can't order Egg Fried Rice for you: it contains") and events[-1]["text"].endswith("?")
 
 
 async def test_small_talk_needs_no_search():
@@ -114,7 +114,7 @@ async def test_search_limit_when_things_were_found_offers_the_real_ones():
     assert "closest I found" in events[-1]["text"] and "Dosa" in events[-1]["text"]
 
 
-@pytest.mark.parametrize("dish,expected", [("dosa", "closest I found"), ("sushi", "couldn't find")])
+@pytest.mark.parametrize("dish,expected", [("dosa", "closest I found"), ("sushi", "no restaurant in Bengaluru sells it")])
 async def test_empty_replies_after_a_search_still_give_the_user_an_answer(dish, expected):
     """Eval run13, intent 10: the model searched, then said nothing, and the user got "I couldn't finish that"."""
     events, llm = await turn(mkuser("veg"), [{"role": "user", "content": f"{dish} please"}],

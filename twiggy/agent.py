@@ -18,6 +18,7 @@ What CODE decides (the LLM cannot override these):
   G6  Allergies and diet that the user states in the chat are read by code (twiggy.restrictions) and handed to the
       service layer with every tool call, on top of the profile. They can only make it stricter.
   G7  The AI may repeat a tool's price, but totals and "fits your limit" are calculated by code (twiggy.sums).
+  G8  The user named a dish they cannot have: code says why, and a different one is only added after they agree (twiggy.refusals).
 Server-side guardrails (allergen/diet/closed/budget) apply underneath regardless of any of this.
 """
 import json
@@ -33,12 +34,15 @@ from twiggy import service
 from twiggy.auth import profile_of
 from twiggy.config import settings
 from twiggy.db import connect
-from twiggy.grounding import Evidence, SentenceGate, mentions_food
+from twiggy.grounding import Evidence, SentenceGate, mentions_food, words
 from twiggy.llm import LLMError
 from twiggy.mcp_server import build_mcp, current_user
 from twiggy.memory import clean as clean_memory
-from twiggy.memory import said_so_far
+from twiggy.memory import last_memory, said_so_far
+from twiggy.pricing import DELIVERY_FEE_PAISE
+from twiggy.refusals import Request, base_name, food_reason
 from twiggy.restrictions import Rules, chat_rules, named, tighten
+from twiggy.rules import check_dish
 from twiggy.spending import extract_limit_rupees, said_by_user
 from twiggy.sums import NO_SUM, Money, amounts
 
@@ -75,14 +79,13 @@ WHEN TO ASK vs ACT
   ("something spicy under ₹300", "light jain lunch"). Choose the best-rated match yourself; don't ask
   which restaurant. Default quantity is 1. Do NOT hand back a list of options and ask "which one?":
   pick the single best match, add it, and preview it; the user can say no or ask for another.
-- If the exact dish is not available (say so in one line), SUBSTITUTE the closest alternative of the
-  same kind (another biryani for a biryani, another dessert for a dessert) rather than asking, and add it
-  to the cart: the user sees the preview and can say no. The tool's notes list similar dishes.
+- If the user named a dish and it cannot be had, never add a different one by yourself. Search for the closest
+  alternatives (another biryani for a biryani), offer 1-2 by name and ask. Add one only after the user agrees.
+  The app enforces this. The tool's notes list similar dishes.
 - ASK exactly ONE short question only when the request is too vague to search at all ("something
   nice") or refers to something that is not there ("make it two" with an empty cart). Never ask two
   questions in one message and never ask what you can find out with a tool.
-- If the user asks for something they cannot have (allergen/diet), say so in one line and offer 1-2
-  safe alternatives found with the tools. Never add a dish that a tool rejected.
+- Never add a dish that a tool rejected.
 - ONLY mention dishes, restaurants and prices that appeared in a tool result in this conversation.
   Never invent any. If you have not searched yet, search first. This is checked: a reply naming anything else
   is rejected. Before offering an alternative ("would you like ... instead?"), search for it.
@@ -177,6 +180,19 @@ class TurnState:
     searches: list[dict] = field(default_factory=list)       # filters of each search made this turn
     found: dict = field(default_factory=dict)                # dish id -> (dish, restaurant name) returned this turn
     searches_refused: int = 0
+    request: Request = field(default_factory=Request)        # the dishes this message names, and why one cannot be had (G8)
+    reasons_shown: set[str] = field(default_factory=set)
+    lead: str = ""                                           # the reasons, as shown above the reply
+
+    def new_reasons(self) -> str:
+        new = [r for r in self.request.refused.values() if r not in self.reasons_shown]
+        self.reasons_shown |= set(new)
+        return " ".join(new)
+
+    def lead_in(self) -> str:
+        why = self.new_reasons()
+        self.lead += why and why + " "
+        return why and why + " "
 
 
 _TOOLS_CACHE: list[dict] | None = None
@@ -273,6 +289,12 @@ def _system_message(user: dict, st: TurnState) -> str:
                   "Search results already follow them, so never put words like jain, veg or an allergen into dish_query. "
                   "Somebody else's allergy covers all dishes and ends when the order is placed. If the user wants a rule gone, they "
                   "must say so plainly, e.g. \"I'm not allergic to X\", \"dairy is fine\" or \"non veg is ok\".")
+    if st.request.refused:
+        limit += (f"\nCANNOT BE ORDERED. The app itself tells the user this at the top of your reply: \"{st.request.reason()}\" Do not repeat "
+                  "it. Search for the closest alternatives, offer 1-2 of them by name and ask which one they want. Do not add a different dish now.")
+    elif st.request.offered is not None:
+        limit += ("\nThe user could not have the dish they named, and you offered an alternative. Add it only if this message agrees to it "
+                  "or asks for a dish.")
     return (SYSTEM_PROMPT + limit + f"\nUSER PROFILE (from the server): diet={user['diet']}, "
             f"allergens={sorted(profile_of(user).allergens) or 'none'}, city={user['city']}, budget={budget}."
             f"\nCURRENT CART: {cart_txt}\n{pend}")
@@ -302,6 +324,10 @@ async def _exec_tool(user: dict, st: TurnState, name: str, args: dict) -> tuple[
             args.pop("acknowledge_high_value", None)
     else:
         args.pop("acknowledge_high_value", None)
+    if name == "add_to_cart" and args.get("quantity", 1) != 0:
+        blocked = await anyio.to_thread.run_sync(lambda: _other_dish(user, st, args.get("dish_id")))
+        if blocked:
+            return False, {"error": "ASK_FIRST", "message": blocked}, "ASK_FIRST"
     given = args.get("max_total_rupees")
     if name == "preview_order" and not st.limit_rupees and isinstance(given, int) and said_by_user(given, st.user_text):
         st.limit_rupees = st.money.limit_rupees = given           # the LLM saw a limit we missed: it cannot drop it again after a refusal
@@ -322,6 +348,29 @@ async def _exec_tool(user: dict, st: TurnState, name: str, args: dict) -> tuple[
         current_user.reset(token)
     data = res[1] if isinstance(res, tuple) else res
     return True, data if isinstance(data, dict) else {"result": str(data)}, None
+
+
+def _dish_row(dish_id) -> dict | None:
+    with connect() as c:
+        return c.execute("SELECT * FROM dishes WHERE id=%s", (dish_id,)).fetchone() if re.fullmatch(r"\w{1,20}", str(dish_id)) else None
+
+
+def _other_dish(user: dict, st: TurnState, dish_id) -> str | None:
+    """G8: a message for the AI if this would add a dish the user did not ask for, after a refusal."""
+    if not st.request.refused and st.request.offered is None:
+        return None
+    row = _dish_row(dish_id)
+    # no such dish, or one they must not have: the tool's own error says so
+    if not row or check_dish(profile_of(tighten(user, user.get("chat_rules"))), service._dish(row)) or st.request.may_add(row["id"], row["name"]):
+        return None
+    return (f"NOT ADDED. {st.request.reason() or 'The user cannot have the dish they asked for.'} They have not agreed to {row['name']}. "
+            "Do not add another dish now: name 1-2 alternatives from the search results and ask which one they want.")
+
+
+def _note_refusal(user: dict, st: TurnState, dish_id) -> None:
+    """The server refused a dish that the user meant without naming it now ('add it')."""
+    if row := _dish_row(dish_id):
+        st.request.tool_refused(row["name"], food_reason(profile_of(tighten(user, user.get("chat_rules"))), [(service._dish(row), None)]))
 
 
 def _gate_place_order(st: TurnState) -> str | None:
@@ -372,7 +421,15 @@ def render_not_found(user: dict, st: TurnState) -> str:
 
 
 def _render_options(st: TurnState) -> str:
-    best = sorted(st.found.values(), key=lambda f: f[0]["price_paise"])[:3]
+    best = sorted(st.found.values(), key=lambda f: f[0]["price_paise"])
+    if st.request.refused:                      # offered instead of a refused dish: different dishes that fit the limit
+        top = st.limit_rupees * 100 - DELIVERY_FEE_PAISE if st.limit_rupees else None
+        first: dict = {}
+        for d, r in best:
+            if top is None or d["price_paise"] <= top:
+                first.setdefault(base_name(d["name"]), (d, r))
+        best = list(first.values())
+    best = best[:3]
     if not best:
         return "Would you like to try a different dish or cuisine?"
     items = "; ".join(f"{d['name']} from {r} ({_inr(d['price_paise'])} + ₹30 delivery)" for d, r in best)
@@ -420,6 +477,12 @@ async def _call_and_emit(user, st, call_id: str, name: str, args: dict, out: lis
         yield {"type": "cart", "data": payload}
     if ok and name == "add_to_cart":
         st.cart_mutated = True
+        if args.get("quantity", 1) != 0:
+            st.request.note_added(next((ln["name"] for ln in payload["lines"] if ln["dish_id"] == args.get("dish_id")), ""))
+    if ok and name in ("search_restaurants", "get_menu") and (query := args.get("dish_query") or args.get("query")):
+        await anyio.to_thread.run_sync(lambda: st.request.searched(tighten(user, user["chat_rules"]), st.limit_rupees, str(query)))
+    if name == "add_to_cart" and code in ("ALLERGEN", "DIET"):
+        await anyio.to_thread.run_sync(lambda: _note_refusal(user, st, args.get("dish_id")))
     yield {"type": "tool_result", "id": call_id, "name": name, "ok": ok, "error": code,
            "ms": ms, "data": payload if not ok else None}
 
@@ -434,7 +497,7 @@ def _done_event(st, text, t0) -> dict:
             "confirmation_id": st.asked_about,
             # also to be sent back: lets the client drop old messages without losing the limit or a stated allergy
             "memory": {"limit_rupees": None if st.order_placed else st.limit_rupees, "said": st.said,
-                       "rules": st.rules.as_dict()}}
+                       "rules": st.rules.as_dict(), "offer": st.request.unanswered}}
 
 
 def cancel_pending(user: dict, history: list[dict]) -> bool:
@@ -546,6 +609,11 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         yield _done_event(st, text, t0)
         return
 
+    at, memory = last_memory(hist)
+    st.request = Request(hist[-1]["content"], hist[at]["content"] if memory["offer"] else None,
+                         cart={ln["dish_id"] for ln in st.cart_summary["lines"]},
+                         earlier=f" {' '.join(words(' . '.join(m['content'] for m in hist)))} ")
+    await anyio.to_thread.run_sync(lambda: st.request.read(tighten(user, user["chat_rules"]), st.limit_rupees))
     st.evidence.add_payload(st.cart_summary)
     st.money = Money(st.limit_rupees, user["budget_paise"], cart=st.cart_summary, dishes=st.found)
     st.money.add_payload(st.cart_summary, "view_cart")
@@ -558,7 +626,8 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
     asked_for_food = await anyio.to_thread.run_sync(lambda: mentions_food(hist[-1]["content"]))
     final_text, finished, rewrites = "", False, 0
     for _step in range(MAX_STEPS):
-        text, calls, shown, gate = "", [], False, SentenceGate(st.evidence, st.money)
+        text, calls, shown, gate = "", [], False, SentenceGate(
+            st.evidence, st.money, lambda s: st.request.repeats(s, st.found))
         st.usage["llm_calls"] += 1
         try:
             async for kind, val in llm.stream(messages, tools):
@@ -566,6 +635,8 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
                     text += val
                     if ready := gate.feed(val):
                         shown = True
+                        if why := st.lead_in():
+                            yield {"type": "token", "text": why}
                         yield {"type": "token", "text": ready}
                 elif kind == "tool_calls":
                     calls = val
@@ -577,6 +648,8 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
             return
         if ready := gate.finish():
             shown = True
+            if why := st.lead_in():
+                yield {"type": "token", "text": why}
             yield {"type": "token", "text": ready}
         if not calls:
             unsearched = asked_for_food and not st.tool_calls and not rewrites
@@ -588,6 +661,8 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
                 st.money.replaced = False
                 if shown:
                     yield {"type": "retract"}            # the page removes the unfinished reply
+                    st.reasons_shown.clear()
+                    st.lead = ""
                 why = (f"it named {', '.join(gate.bad)}, which no tool returned. Name only dishes and restaurants from tool "
                        "results; to offer an alternative, search for it first" if gate.bad else
                        "it was empty. Answer from the tool results" if empty else
@@ -596,6 +671,8 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
                              {"role": "system", "content": f"Your reply was NOT shown to the user, because {why}."}]
                 continue
             final_text, finished = gate.kept, True       # bad sentences are left out
+            if st.request.refused:
+                break                                        # the reason and an offer are added below
             if st.money.replaced and not final_text.strip() and not settled and not gate.bad:
                 final_text = _render_options(st) if st.found else render_not_found(user, st) if st.searches else NO_SUM
                 yield {"type": "token", "text": final_text}
@@ -621,8 +698,21 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
                              "content": _tool_result_text(out[0][1])})
         if st.searches_refused >= 2:                      # told to stop, still searching: code answers instead
             break
-    if not finished and st.searches and not st.preview_shown and not st.cart_mutated:
+    if not finished and st.searches and not st.preview_shown and not st.cart_mutated and not st.request.refused:
         final_text = render_not_found(user, st)
+        yield {"type": "token", "text": final_text}
+
+    # G8: say why, and offer something unless Genie already did or something else was added
+    if st.request.refused:
+        more = [w for w in [st.new_reasons()] if w]
+        if "?" not in final_text + st.request.reason() and not st.request.added:
+            more.append("Would you like that instead?" if st.request.names_one_of(final_text, st.found) else _render_options(st))
+        for part in more:
+            part = f" {part}" if (st.lead + final_text) and not (st.lead + final_text)[-1].isspace() else part
+            final_text += part
+            yield {"type": "token", "text": part}
+    elif st.request.waiting and not final_text.strip() and st.found and not st.cart_mutated:
+        final_text = _render_options(st)              # "why?" got no usable answer: offer again
         yield {"type": "token", "text": final_text}
 
     # G3: the cart changed but the model produced no preview (and is not asking the user something)
@@ -633,6 +723,7 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         out = []
         async for ev in _call_and_emit(user, st, "auto_preview", "preview_order", {}, out):
             yield ev
+    final_text = st.lead + final_text
     if kept := sorted(rules.not_allergic & profile_allergens):
         note = (f"\n\nYour profile still lists {', '.join(k.replace('_', ' ') for k in kept)}, so I keep avoiding it. "
                 "You can change that in your profile.")

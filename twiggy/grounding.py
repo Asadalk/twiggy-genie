@@ -35,6 +35,7 @@ def words(text: str) -> list[str]:
 class Vocabulary:
     menu_words: frozenset[str]           # every food word used in dish names
     one_word_dishes: frozenset[str]      # e.g. Rasmalai: one word that is a complete dish name
+    dish_names: frozenset[frozenset[str]]       # the words of every dish name, all cities
     venue_words: frozenset[str]
     cities: frozenset[str]
 
@@ -55,7 +56,7 @@ def vocabulary() -> Vocabulary:
             rests = c.execute("SELECT DISTINCT name, city FROM restaurants").fetchall()
         split = [words(d) for d in dishes]
         _VOCAB = Vocabulary(frozenset(w for d in split for w in d) - _NOT_FOOD,
-                            frozenset(d[0] for d in split if len(d) == 1),
+                            frozenset(d[0] for d in split if len(d) == 1), frozenset(map(frozenset, split)),
                             frozenset(w for r in rests for w in words(r["name"]) if not w.isdigit()) | _OTHER_VENUES,
                             frozenset(r["city"].lower() for r in rests))
     return _VOCAB
@@ -131,13 +132,15 @@ def invented_names(sentence: str, ev: Evidence) -> list[str]:
 class SentenceGate:
     """Holds streamed text until a sentence is complete and checked, so an invented name is never shown."""
 
-    def __init__(self, ev: Evidence, money=None):
-        self.ev, self.money, self.buf, self.kept, self.bad = ev, money, "", "", []
+    def __init__(self, ev: Evidence, money=None, leave_out=None):
+        self.ev, self.money, self.leave_out, self.buf, self.kept, self.bad = ev, money, leave_out, "", "", []
 
     def _check(self, sentence: str) -> str:
         names = invented_names(sentence, self.ev)
         if names:
             self.bad += names
+            return ""
+        if self.leave_out and self.leave_out(sentence):     # refusals.py: code says this itself, or it is not true
             return ""
         if self.money:                                      # sums.py: totals and "fits your limit" come from code
             sentence = self.money.checked(sentence)

@@ -556,7 +556,7 @@ async def test_glued_currency_limit_is_enforced_including_the_fee(text):
     """Live repro: Rs 302 was offered for "under 300rs"."""
     u = mkuser("veg")
     d = sql("""select d.id from dishes d join restaurants r on r.id=d.restaurant_id where r.city='Bengaluru' and r.is_open
-               and d.veg_type='veg' and d.price_paise between 27100 and 30000 limit 1""")[0]["id"]     # fits only without the fee
+               and d.name like 'Mysore Masala Dosa%%' and d.price_paise between 27100 and 30000 limit 1""")[0]["id"]     # fits only without the fee
     ev, _ = await turn(u, [{"role": "user", "content": text}], [
         [call("add_to_cart", dish_id=d)], [call("preview_order", max_total_rupees=300)], [call("preview_order")], [say("Here you go.")]])
     assert not [e for e in ev if e["type"] == "preview"]
