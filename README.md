@@ -10,7 +10,7 @@ Live: https://twiggy-genie-bay-theta.vercel.app
 | M2 Commerce API (REST and MCP over one service layer: search, menu, cart, preview, orders; ETA, lifecycle PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, closed restaurants) | ✅ live |
 | M3 MCP server (`/mcp`, bearer auth, 8 typed tools, confirmation flow) | 🟡 live; verified with the official Python MCP client (`scripts/live_smoke.py`) and by hand with MCP Inspector v2.20; Claude Desktop not checked yet |
 | M4 Genie agent + web UI (streaming, visible tool calls, live cart panel, preview + yes) | ✅ live; names only dishes and restaurants a tool returned (checked in code, word-list based) |
-| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 955 tests in total |
+| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 959 tests in total |
 | M6 Evals (all 40 sample intents, 5 metrics) | ✅ reproducible script; 38 to 40 of 40 with a strict judge, see below |
 | G1 streaming + tool trace | ✅ live |
 | G2 preference memory, G3 live order push | ⬜ not started (order panel polls every 4 s) |
@@ -97,7 +97,7 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 (`evals/judge.py`) that decides from the raw dataset and the database, never from the agent's own rules.
 It costs about $0.14. Results land in `evals/results/`.
 
-| Latest full run (`run23_v1_0_2.json`, 2026-12-22; one wording fix was made after it) | |
+| Latest full run (`run23_v1_0_2.json`, 2026-12-22; small fixes to the wording of refusals were made after it) | |
 |---|---|
 | **Task success** | **40/40**; the five recorded runs before it: 39, 39, 38, 40 and 40 of 40 |
 | Useless agent that always answers "What?" or an error (baseline) | 0/40 |

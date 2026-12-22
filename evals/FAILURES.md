@@ -143,7 +143,7 @@ question that helps to find food. The question is arguably fine; we did not loos
 | 20 | + chat rules in code, sums in code | 38/40: #20 was a new bug (nothing found, but the user got a remark about totals), fixed; #1 gave up searching |
 | 21 | + that fix | 39/40: #2 searched for a dish called "lunch" twice and gave up; meal words are now ignored in searches |
 | 22 | + that fix (v1.0.1) | 39/40: #3 (prawn curry, shellfish allergy) asked "shall I look for something else?" without saying why; 6 of 6 repeats passed |
-| 23 | + a refused dish is explained by code and never swapped (v1.0.2) | 40/40. Reading the answers showed a second, needless "I can't order fried rice" in #40; fixed after the run, with a test. #5 no longer reaches the ₹2,000 second confirmation: nobody in Pune sells paneer biryani and Genie now says so, so that step is covered by the tests only |
+| 23 | + a refused dish is explained by code and never swapped (v1.0.2) | 40/40. Reading the answers showed a second, needless "I can't order fried rice" in #40; fixed after the run, with a test. #5 (10 paneer biryanis, which nobody in Pune sells) reached the ₹2,000 second confirmation only in runs where Genie swapped in another dish. It does not swap any more, so that step is covered by the tests and live checks, not by the eval. Three more fixes to the wording of a refusal came after this run, found by reading live replies |
 
 One more full run on the v1.0.1 code came right before run 22. A wrong `--out` path lost its result file; its log showed one failed
 intent (#1, gave up searching). The runner now refuses such a path before it calls the AI.
