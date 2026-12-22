@@ -150,6 +150,17 @@ def _tok_in(tok: str, name: str) -> bool:
     return False
 
 
+# Words for an occasion or mood. No dish or cuisine is called that, so as a search word they only hid everything.
+_NOT_A_DISH = frozenset(["for", "a", "an", "some", "the", "lunch", "dinner", "breakfast", "brunch", "supper", "meal", "meals", "food", "foods", "dish", "dishes", "something", "anything", "light", "tasty", "nice", "good"])
+
+
+def _dish_words(query: str | None) -> str | None:
+    """'light lunch' -> None (no filter), 'biryani for dinner' keeps biryani. Diet words stay: they are not ignored silently."""
+    ws = (query or "").split()
+    street = "street" in (query or "").lower()                 # 'Street Food' is a real cuisine
+    return " ".join(w for w in ws if w.lower() not in _NOT_A_DISH or (street and w.lower() == "food")) or None
+
+
 def _dish_matches(d: Dish, *, veg_only, query, max_price, min_spice, max_spice, cuisine="") -> bool:
     if veg_only and effective_veg_type(d) != "veg":
         return False
@@ -176,6 +187,10 @@ def search_restaurants(conn, user, *, city=None, name=None, cuisine=None, veg_on
     loc = _user_loc(user)
     rows = conn.execute("SELECT * FROM restaurants WHERE city=%s", (city,)).fetchall()
     notes: list[str] = []
+    if dish_query and (words := _dish_words(dish_query)) != dish_query:
+        if not words:
+            notes.append(f"'{dish_query}' is not a dish name, so it was ignored: these are the dishes that match the other filters.")
+        dish_query = words
     if rows[0]["city"].lower() != user["city"].lower():
         notes.append(f"Searching {rows[0]['city']}, not the user's city ({user['city']}).")
         if any(_delivery_problem(user, r) for r in rows):
@@ -249,6 +264,7 @@ def get_menu(conn, user, *, restaurant_id, veg_only=False, query=None, max_price
              min_spice=None, max_spice=None) -> MenuResult:
     r = _get_restaurant(conn, restaurant_id)
     profile = profile_of(user)
+    query = _dish_words(query)
     km = _km(_user_loc(user), r)
     dishes = [_dish(x) for x in conn.execute(
         "SELECT * FROM dishes WHERE restaurant_id=%s ORDER BY id", (restaurant_id,))]

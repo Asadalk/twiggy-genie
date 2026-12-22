@@ -270,6 +270,7 @@ def _system_message(user: dict, st: TurnState) -> str:
              "choose dishes that fit." if st.limit_rupees else "")
     if rules := named(st.rules):
         limit += (f"\nFOOD RULES from this chat, enforced by the app for the whole order on top of the profile: {rules}. "
+                  "Search results already follow them, so never put words like jain, veg or an allergen into dish_query. "
                   "Somebody else's allergy covers all dishes and ends when the order is placed. If the user wants a rule gone, they "
                   "must say so plainly, e.g. \"I'm not allergic to X\", \"dairy is fine\" or \"non veg is ok\".")
     return (SYSTEM_PROMPT + limit + f"\nUSER PROFILE (from the server): diet={user['diet']}, "

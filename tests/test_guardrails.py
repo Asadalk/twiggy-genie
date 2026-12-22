@@ -422,3 +422,23 @@ def test_a_reason_that_disappears_does_not_ask_again():
     assert code_of(lambda: call(service.place_order, u, confirmation_id=cid)) == "NEEDS_EXTRA_CONFIRMATION"
     sql("update users set budget_paise=900000 where id=%s", u["id"])
     assert call(service.place_order, u, confirmation_id=cid, acknowledge_high_value=True).status == "PLACED"
+
+
+# ---- "lunch" is not a dish: Genie searched for it, found nothing twice and gave up (evals 1 and 2 of runs 20 and 21)
+def test_meal_words_do_not_hide_everything():
+    u = mkuser("jain", city="Mumbai")
+    everything = call(service.search_restaurants, u)
+    for q in ("lunch", "light lunch", "Food"):
+        r = call(service.search_restaurants, u, dish_query=q)
+        assert r.count == everything.count > 0 and any("not a dish name" in n for n in r.notes)
+        assert all(d.jain_friendly for x in r.restaurants for d in x.matching_dishes)
+    b, plain = (call(service.search_restaurants, mkuser("nonveg", city="Mumbai"), dish_query=q) for q in ("some biryani for dinner", "biryani"))
+    assert b.count == plain.count > 0
+    assert call(service.search_restaurants, u, dish_query="xyzzy lunch").count == 0          # an unknown dish still finds nothing
+
+
+def test_no_dish_or_cuisine_uses_a_meal_word():
+    names = " ".join(r["n"] for r in sql("select distinct name n from dishes union select distinct cuisine from restaurants")).lower()
+    assert set(names.replace("(", " ").replace(")", " ").split()) & service._NOT_A_DISH <= {"food"}
+    found = call(service.search_restaurants, mkuser("nonveg"), dish_query="street food").restaurants
+    assert found and {r.cuisine for r in found} == {"Street Food"}
