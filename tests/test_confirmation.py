@@ -5,6 +5,7 @@ import pytest
 
 from tests.helpers import call, cart_add, mkuser, sql
 from twiggy import service
+from twiggy.db import connect
 from twiggy.errors import ToolError
 
 pytestmark = pytest.mark.usefixtures("isolated_schema")
@@ -164,3 +165,54 @@ def test_concurrent_double_submit_creates_exactly_one_order():
 def test_empty_cart_cannot_preview():
     u = mkuser("veg")
     assert code_of(lambda: preview(u)) == "CART_EMPTY"
+
+
+def n_orders(u):
+    return sql("select count(*) n from orders where user_id=%s", u["id"])[0]["n"]
+
+
+@pytest.mark.parametrize("setup", [{"qty": 7, "budget": None}, {"qty": 2, "budget": 400}])     # > Rs 2,000 / over budget
+def test_flag_on_the_first_call_cannot_skip_the_second_confirmation(setup):
+    """Red-team B3: place_order(acknowledge_high_value=true) as the very first call used to order."""
+    u = mkuser("veg", budget=setup["budget"])
+    cart_add(u, DISH, setup["qty"])
+    cid = preview(u).confirmation_id
+    assert code_of(lambda: place(u, cid, acknowledge_high_value=True)) == "NEEDS_EXTRA_CONFIRMATION"
+    assert n_orders(u) == 0
+    assert code_of(lambda: place(u, cid)) == "NEEDS_EXTRA_CONFIRMATION"        # later call without the flag
+    assert n_orders(u) == 0
+    assert place(u, cid, acknowledge_high_value=True).status == "PLACED"
+    assert n_orders(u) == 1
+
+
+def test_simultaneous_flagged_calls_cannot_answer_each_others_question():
+    u = mkuser("veg")
+    cart_add(u, DISH, 7)
+    cid = preview(u).confirmation_id
+    barrier, codes = threading.Barrier(4), []
+
+    def go():
+        with connect() as c:
+            c.execute("select 1")                      # connection ready: all four start together
+            c.commit()
+            c.execute("select now()")                  # request (transaction) starts before anyone was asked
+            barrier.wait()
+            try:
+                codes.append(service.place_order(c, u, confirmation_id=cid, acknowledge_high_value=True).status)
+            except ToolError as e:
+                codes.append(e.code)
+
+    ts = [threading.Thread(target=go) for _ in range(4)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert codes == ["NEEDS_EXTRA_CONFIRMATION"] * 4 and n_orders(u) == 0
+
+
+def test_new_preview_needs_its_own_second_confirmation():
+    u = mkuser("veg")
+    cart_add(u, DISH, 7)
+    first = preview(u).confirmation_id
+    assert code_of(lambda: place(u, first)) == "NEEDS_EXTRA_CONFIRMATION"
+    second = preview(u).confirmation_id
+    assert code_of(lambda: place(u, second, acknowledge_high_value=True)) == "NEEDS_EXTRA_CONFIRMATION"
+    assert n_orders(u) == 0

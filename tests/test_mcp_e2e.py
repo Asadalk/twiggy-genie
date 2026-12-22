@@ -214,3 +214,15 @@ async def test_tree_nuts_spelling_blocks_over_mcp(base_url):
     async with session(base_url, token(base_url, diet="nonveg", allergens=["tree_nuts"], city="Mumbai", budget=5000)) as s:
         err, text = await call(s, "add_to_cart", dish_id="D1700")
         assert err and "ALLERGEN" in text and "tree_nut" in text
+
+
+async def test_second_confirmation_is_two_steps_over_mcp(base_url):
+    async with session(base_url, token(base_url, budget=5000)) as s:
+        await call(s, "add_to_cart", dish_id="D0001", quantity=7)
+        _, pv = await call(s, "preview_order")
+        cid = pv["confirmation_id"]
+        err, text = await call(s, "place_order", confirmation_id=cid, acknowledge_high_value=True)
+        assert err and "NEEDS_EXTRA_CONFIRMATION" in text
+        assert (await call(s, "track_order"))[0]                       # no order exists
+        err, order = await call(s, "place_order", confirmation_id=cid, acknowledge_high_value=True)
+        assert not err and order["status"] == "PLACED"

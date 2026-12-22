@@ -123,10 +123,12 @@ def build_mcp() -> FastMCP:
     @mcp.tool()
     async def place_order(
         confirmation_id: Annotated[str, Field(description="the confirmation_id from preview_order", max_length=100)],
-        acknowledge_high_value: Annotated[bool, Field(description="set true only after the user explicitly confirmed a SECOND time, when place_order or preview_order says a second confirmation is needed")] = False,
+        acknowledge_high_value: Annotated[bool, Field(description="only for repeating a place_order that answered NEEDS_EXTRA_CONFIRMATION, after the user explicitly confirmed a SECOND time. Ignored on the first call")] = False,
     ) -> OrderOut:
         """Place the order. Fails unless confirmation_id is valid, unexpired, unused, owned by this
-        user and the cart is unchanged since the preview. Call only after the user said yes."""
+        user and the cart is unchanged since the preview. Call only after the user said yes.
+        Orders above Rs 2,000, over the user's budget, or with an allergy we cannot verify take two steps: the
+        first call always answers NEEDS_EXTRA_CONFIRMATION and orders nothing."""
         return await _run("place_order", confirmation_id=confirmation_id,
                           acknowledge_high_value=acknowledge_high_value)
 

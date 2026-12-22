@@ -419,8 +419,8 @@ def preview_order(conn, user, *, max_total_rupees=None) -> PreviewResult:
     nxt = ("Show this cart, the total and the ETA to the user and ask for an explicit yes. Only after "
            "the user says yes, call place_order with this confirmation_id.")
     if extra:
-        nxt += (f" Because {extra}, ask the user a SECOND time and only then call place_order with "
-                "acknowledge_high_value=true.")
+        nxt += (f" Because {extra}, that first place_order will answer NEEDS_EXTRA_CONFIRMATION and order "
+                "nothing: then ask the user a SECOND time and follow the instructions in that answer.")
     return PreviewResult(confirmation_id=cid, expires_at=row["expires_at"], expires_in_seconds=ttl,
                          restaurant_id=r["id"], restaurant_name=r["name"], lines=lines,
                          subtotal_paise=t.subtotal_paise, fees_paise=t.fees_paise,
@@ -459,12 +459,18 @@ def place_order(conn, user, *, confirmation_id, acknowledge_high_value=False) ->
     t = compute_totals([(ln.unit_price_paise, ln.quantity) for ln in lines])
     if t.total_paise != c["total_paise"]:
         raise ToolError("CART_CHANGED", "Prices changed since the preview. Call preview_order again.")
-    if c["requires_extra"] and not acknowledge_high_value:
+    # I6, two separate steps: the first call is always refused, whatever flag it carries. now() is the start of
+    # this request, so a request sent before (or together with) the question cannot be its answer.
+    asked = c["extra_asked_at"] is not None and c["extra_asked_at"] < _now(conn)
+    if c["requires_extra"] and not (asked and acknowledge_high_value):
+        if c["extra_asked_at"] is None:
+            conn.execute("UPDATE confirmations SET extra_asked_at=clock_timestamp() WHERE id=%s", (c["id"],))
         raise ToolError("NEEDS_EXTRA_CONFIRMATION",
                         "This order needs a second confirmation because "
                         f"{'; '.join(_extra_reasons(user, t.total_paise)) or 'it was flagged at preview'}. Ask the "
                         "user to confirm AGAIN explicitly, then call place_order with the same "
-                        "confirmation_id and acknowledge_high_value=true.")
+                        "confirmation_id and acknowledge_high_value=true. No order was placed.",
+                        keep_writes=True)
     km = _km(_user_loc(user), r)
     eta = eta_minutes(max(i["prep_minutes"] for i in items), km)
     oid = conn.execute(

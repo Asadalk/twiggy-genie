@@ -13,6 +13,24 @@ from twiggy.errors import ToolError
 
 log = logging.getLogger("twiggy.tools")
 
+
+def execute(conn, user: dict, fn, args: dict):
+    """One tool call in one transaction. A refusal rolls everything back, unless the refusal itself must be
+    remembered (keep_writes): e.g. 'the second confirmation was asked' has to survive."""
+    kept: ToolError | None = None
+    res = None
+    with conn.transaction():
+        try:
+            res = fn(conn, user, **args)
+        except ToolError as e:
+            if not e.keep_writes:
+                raise
+            kept = e
+    if kept:
+        raise kept
+    return res
+
+
 def run_tool(user: dict, tool: str, fn, args: dict):
     """Execute one tool call for an authenticated user. Raises ToolError on any block."""
     t0 = time.perf_counter()
@@ -20,8 +38,7 @@ def run_tool(user: dict, tool: str, fn, args: dict):
     res = None
     with connect() as conn:
         try:
-            with conn.transaction():
-                res = fn(conn, user, **args)
+            res = execute(conn, user, fn, args)
         except ToolError as e:
             err = e
         ms = int((time.perf_counter() - t0) * 1000)
