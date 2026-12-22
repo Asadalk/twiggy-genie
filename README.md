@@ -8,7 +8,7 @@ Live: https://twiggy-genie-bay-theta.vercel.app
 |---|---|
 | M1 Auth + profile (signup/login, diet incl. eggetarian, allergens, city, address, budget; every cart/order owned by one user) | 🟡 API live; web signup/login/profile UI built, not yet deployed |
 | M2 Commerce API (filters, ETA, carts, lifecycle PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, closed restaurants) | ✅ live (name search, plural/cuisine-aware dish search: deploy pending) |
-| M3 MCP server (`/mcp`, bearer auth, 8 typed tools, confirmation flow) | 🟡 live; verified with the official Python MCP client (`scripts/live_smoke.py`); MCP Inspector / Claude Desktop checks pending |
+| M3 MCP server (`/mcp`, bearer auth, 8 typed tools, confirmation flow) | 🟡 live; verified with the official Python MCP client (`scripts/live_smoke.py`) and by hand with MCP Inspector v2.20; Claude Desktop not checked yet |
 | M4 Genie agent + web UI (streaming, visible tool calls, live cart panel, preview + yes) | 🟡 built and tested locally; live deploy of the UI pending |
 | M5 Guardrails in code (allergen, diet, 25 km delivery area, ₹2,000 re-ask, injected text) | ✅ enforced in the service layer; 147 tests |
 | M6 Evals (all 40 sample intents, 5 metrics) | ✅ reproducible script, real numbers below |
@@ -24,6 +24,17 @@ curl -X POST https://twiggy-genie-bay-theta.vercel.app/api/eval/token \
 ```
 Diets: `veg`, `jain`, `eggetarian`, `nonveg`. Smoke test a deployment:
 `uv run python scripts/live_smoke.py https://twiggy-genie-bay-theta.vercel.app`
+
+### Connect with MCP Inspector
+Checked by hand with v2.20 against the live server on 2026-12-22: it connected and listed all 8 tools.
+1. Get a token with the `curl` command above.
+2. Start the Inspector (v2.20 needs Node 22.23.4+, 24.22.1+ or 26.12.1+): `npx @modelcontextprotocol/inspector@2.20.0`
+3. Add a server with transport **Streamable HTTP** and URL `https://twiggy-genie-bay-theta.vercel.app/mcp`.
+4. Add a request header: name `Authorization`, value `Bearer <token>`. Without it the server answers 401.
+5. Connect and list the tools. You should see `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`,
+   `preview_order`, `place_order`, `track_order` and `cancel_order`.
+6. To see a guardrail work, call `add_to_cart` with `dish_id` = `D0051` using the Bengaluru token: that dish is in Delhi,
+   so the server refuses it with `OUT_OF_DELIVERY_AREA`.
 
 ## Dev
 ```
