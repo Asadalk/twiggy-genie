@@ -216,3 +216,32 @@ def test_new_preview_needs_its_own_second_confirmation():
     second = preview(u).confirmation_id
     assert code_of(lambda: place(u, second, acknowledge_high_value=True)) == "NEEDS_EXTRA_CONFIRMATION"
     assert n_orders(u) == 0
+
+
+def test_refused_preview_cancels_the_older_one():
+    u = mkuser("veg")
+    cart_add(u, DISH)
+    old = preview(u).confirmation_id
+    assert code_of(lambda: preview(u, max_total_rupees=300)) == "OVER_REQUEST_BUDGET"
+    assert code_of(lambda: place(u, old)) == "CONFIRMATION_EXPIRED" and n_orders(u) == 0
+
+
+def test_simultaneous_place_and_preview_never_deadlock():
+    """Red-team M1: they locked cart and confirmation in opposite orders."""
+    u, other = mkuser("veg"), []
+
+    def run(fn):
+        try:
+            fn()
+        except ToolError:
+            pass
+        except Exception as e:  # noqa: BLE001 - a raw database error is exactly what must not happen
+            other.append(repr(e))
+
+    for _ in range(15):
+        cart_add(u, DISH, 1, mode="set")
+        cid = preview(u).confirmation_id
+        ts = [threading.Thread(target=run, args=(f,)) for f in (lambda c=cid: place(u, c), lambda: preview(u))]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+    assert other == []

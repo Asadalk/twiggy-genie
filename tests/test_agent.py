@@ -6,6 +6,9 @@ import pytest
 from tests.helpers import mkuser, sql
 from twiggy import agent
 
+PREVIEW_Q = "Your order... Shall I place this order? (yes / no)"        # what Genie's preview ends with
+SECOND_Q = "One more confirmation. Do you really want me to place it? (yes / no)"
+
 pytestmark = pytest.mark.usefixtures("isolated_schema")
 
 
@@ -61,7 +64,7 @@ async def test_yes_in_later_turn_places_with_the_real_pending_confirmation():
     u = mkuser("veg")
     await turn(u, [{"role": "user", "content": "dosa please"}], [
         [call("add_to_cart", dish_id="D0001")], [call("preview_order")], [say("Total ₹373. Place it?")]])
-    hist = [{"role": "user", "content": "dosa please"}, {"role": "assistant", "content": "Total ₹373. Place it?"},
+    hist = [{"role": "user", "content": "dosa please"}, {"role": "assistant", "content": PREVIEW_Q},
             {"role": "user", "content": "yes"}]
     ev, _ = await turn(u, hist, [[call("place_order", confirmation_id="cf_invented")], [say("Placed!")]])
     assert results(ev) == [("place_order", True, None)]
@@ -73,7 +76,7 @@ async def test_non_yes_replies_never_place(reply):
     u = mkuser("veg")
     await turn(u, [{"role": "user", "content": "dosa"}], [
         [call("add_to_cart", dish_id="D0001")], [call("preview_order")], [say("Place it?")]])
-    hist = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": "Place it?"},
+    hist = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": PREVIEW_Q},
             {"role": "user", "content": reply}]
     ev, _ = await turn(u, hist, [[call("place_order", confirmation_id="x")], [say("ok")]])
     assert results(ev) == [("place_order", False, "GATE")]
@@ -92,14 +95,14 @@ async def test_high_value_needs_a_second_yes_and_llm_cannot_set_the_flag():
     u = mkuser("veg")
     await turn(u, [{"role": "user", "content": "7 dosas"}], [
         [call("add_to_cart", dish_id="D0001", quantity=7)], [call("preview_order")], [say("Place it?")]])
-    h1 = [{"role": "user", "content": "7 dosas"}, {"role": "assistant", "content": "Place it?"},
+    h1 = [{"role": "user", "content": "7 dosas"}, {"role": "assistant", "content": PREVIEW_Q},
           {"role": "user", "content": "yes"}]
     # the model tries to sneak the flag in; the runtime strips it
     ev, _ = await turn(u, h1, [[call("place_order", confirmation_id="x", acknowledge_high_value=True)],
                                [say("It's above ₹2,000, confirm again?")]])
     assert results(ev) == [("place_order", False, "NEEDS_EXTRA_CONFIRMATION")]
     assert orders(u) == 0
-    h2 = [*h1, {"role": "assistant", "content": "It's above ₹2,000, confirm again?"},
+    h2 = [*h1, {"role": "assistant", "content": SECOND_Q},
           {"role": "user", "content": "no actually cancel"}]
     ev, _ = await turn(u, h2, [[call("place_order", confirmation_id="x")], [say("ok")]])
     assert results(ev)[0][1] is False and orders(u) == 0
@@ -138,6 +141,12 @@ def test_history_cannot_carry_system_or_tool_messages():
 @pytest.mark.parametrize("text,expected", [
     ("yes", True), ("Yes!", True), ("yes I'm sure", True), ("im sure", True), ("yes please", True), ("ok go ahead", True), ("haan kar do", True),
     ("confirm", True), ("sure", True), ("yes but make it two", False), ("no", False),
+    ("Yes, I\u2019m sure", True), ("yes, place the order", True), ("yes thanks", True), ("yes yes", True), ("y", True),
+    ("okay, do it", True), ("please confirm", True),
+    # red-team H4: all of these used to place an order
+    ("I'm good thanks", False), ("all good thank you", False), ("you sure?", False), ("yes?", False), ("ok 2", False),
+    ("yes, 2 please", False), ("ha ha", False), ("yes \u0928\u0939\u0940\u0902", False), ("ok thanks", False),
+    ("sure, but later", False), ("not sure", False), ("yes no", False), ("great", False),
     ("yes, change the address", False), ("please", False), ("", False), ("the order", False),
     ("yes " * 7, False)])
 def test_is_affirmative(text, expected):
@@ -165,7 +174,7 @@ async def test_yes_to_pending_preview_places_without_asking_the_llm():
     u = mkuser("veg")
     await turn(u, [{"role": "user", "content": "dosa"}], [
         [call("add_to_cart", dish_id="D0001")], [call("preview_order")], [say("Here you go.")]])
-    hist = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": "Shall I place this order?"},
+    hist = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": PREVIEW_Q},
             {"role": "user", "content": "yes"}]
     ev, llm = await turn(u, hist, [])            # no scripted LLM steps: it must not be consulted
     assert llm.seen == [] and ev[-1]["order_placed"] and orders(u) == 1
@@ -229,6 +238,16 @@ async def test_model_asking_a_real_question_is_not_forced_into_a_preview():
     (["for 10 people"], None),
     (["under 300", "actually up to 450"], 450),      # latest explicit limit wins
     (["hello"], None),
+    # red-team H5: missed limits...
+    (["under 1,500"], 1500), (["under Rs 2,000"], 2000), (["under 1k"], 1000), (["under 1.5k"], 1500),
+    (["300 rupees max"], 300), (["not over 300"], 300), (["don't go above ₹450"], 450), (["1,200 or less"], 1200),
+    (["below ₹1,50,000"], 150000), (["my budget is 700"], 700), (["dinner under 300, within 30 minutes"], 300),
+    # ...numbers that are not money...
+    (["within 120 minutes"], None), (["max 100 people"], None), (["under 300 calories"], None),
+    (["within 30-40 minutes"], None), (["under 5 km"], None), (["at most 1000 kcal"], None),
+    # ...and a withdrawn limit
+    (["under 300", "forget the budget"], None), (["under 300", "no limit now"], None),
+    (["forget the budget, but under 900"], 900), (["under 300", "make it spicy"], 300),
 ])
 def test_extract_limit(msgs, expected):
     hist = [{"role": "user", "content": m} for m in msgs]
@@ -272,3 +291,42 @@ async def test_llm_failure_becomes_a_clean_error_event_not_a_crash():
     u = mkuser("veg")
     ev = [e async for e in agent.chat_turn(u, [{"role": "user", "content": "hi"}], Broken())]
     assert ev[-1]["type"] == "error" and "retry" in ev[-1]["message"]
+
+
+@pytest.mark.parametrize("reply", ["I'm good thanks", "yes?", "yes, 2 please", "ok 2", "all good thank you"])
+async def test_unclear_reply_to_a_preview_never_orders(reply):
+    u = mkuser("veg")
+    await turn(u, [{"role": "user", "content": "dosa"}], [[call("add_to_cart", dish_id="D0001")], [say("Here.")]])
+    hist = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": PREVIEW_Q}, {"role": "user", "content": reply}]
+    ev, _ = await turn(u, hist, [[call("place_order", confirmation_id="x")], [say("Shall I?")]])
+    assert results(ev) == [("place_order", False, "GATE")] and orders(u) == 0
+
+
+async def test_yes_to_another_question_cannot_order_even_if_the_llm_calls_place_order():
+    u = mkuser("veg")
+    await turn(u, [{"role": "user", "content": "dosa"}], [[call("add_to_cart", dish_id="D0001")], [say("Here.")]])
+    hist = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": "Do you like spicy food? I can confirm it."},
+            {"role": "user", "content": "yes"}]
+    ev, _ = await turn(u, hist, [[call("place_order", confirmation_id="x")], [say("ok")]])
+    assert results(ev) == [("place_order", False, "GATE")] and orders(u) == 0
+
+
+async def test_yes_after_a_refused_preview_does_not_order_the_older_one():
+    """Red-team H3: preview Rs 373, 'keep it under 300' (refused), 'yes' used to place the Rs 373 order."""
+    u = mkuser("veg")
+    h = [{"role": "user", "content": "dosa"}]
+    ev, _ = await turn(u, h, [[call("add_to_cart", dish_id="D0001")], [say("Here.")]])
+    h += [{"role": "assistant", "content": ev[-1]["text"]}, {"role": "user", "content": "keep it under 300"}]
+    ev, _ = await turn(u, h, [[call("preview_order")], [say("Over your limit. " + agent.PREVIEW_QUESTION)]])
+    assert results(ev) == [("preview_order", False, "OVER_REQUEST_BUDGET")]
+    h += [{"role": "assistant", "content": ev[-1]["text"]}, {"role": "user", "content": "yes"}]
+    ev, _ = await turn(u, h, [[call("place_order", confirmation_id="x")], [say("Nothing to place.")]])
+    assert orders(u) == 0
+
+
+async def test_long_preview_still_accepts_a_yes():
+    u = mkuser("veg")
+    await turn(u, [{"role": "user", "content": "dosa"}], [[call("add_to_cart", dish_id="D0001")], [say("Here.")]])
+    ev, _ = await turn(u, [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": "x" * 5000 + PREVIEW_Q},
+                           {"role": "user", "content": "yes"}], [])
+    assert ev[-1]["order_placed"] and orders(u) == 1

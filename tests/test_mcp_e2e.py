@@ -204,9 +204,9 @@ async def test_out_of_area_dish_refused_over_mcp_even_after_a_profile_move(base_
             r = await http.patch(f"{base_url}/api/me", headers={"Authorization": f"Bearer {tok}"},
                                  json={"city": "Delhi"})
         assert r.status_code == 200
-        err, text = await call(s, "preview_order")
-        assert err and "OUT_OF_DELIVERY_AREA" in text
         err, text = await call(s, "place_order", confirmation_id=pv["confirmation_id"])
+        assert err and "OUT_OF_DELIVERY_AREA" in text
+        err, text = await call(s, "preview_order")
         assert err and "OUT_OF_DELIVERY_AREA" in text
 
 

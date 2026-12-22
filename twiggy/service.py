@@ -393,7 +393,20 @@ def _validate_for_order(conn, user, cart, items):
 
 
 def preview_order(conn, user, *, max_total_rupees=None) -> PreviewResult:
+    """Lock order here and in place_order: cart first, then confirmation (no deadlock)."""
     cart, items = _load_cart(conn, user["id"], lock=True)
+    # Any preview attempt replaces the older one, also when THIS one is refused: a user who asked for
+    # 'under 300' must not be able to say yes to the Rs 373 preview from before.
+    conn.execute("UPDATE confirmations SET expires_at=now() WHERE user_id=%s AND used_at IS NULL "
+                 "AND expires_at>now()", (user["id"],))
+    try:
+        return _build_preview(conn, user, cart, items, max_total_rupees)
+    except ToolError as e:
+        e.keep_writes = True
+        raise
+
+
+def _build_preview(conn, user, cart, items, max_total_rupees) -> PreviewResult:
     r = _validate_for_order(conn, user, cart, items)
     lines = _lines(items)
     t = compute_totals([(ln.unit_price_paise, ln.quantity) for ln in lines])
@@ -406,9 +419,6 @@ def preview_order(conn, user, *, max_total_rupees=None) -> PreviewResult:
     reasons = _extra_reasons(user, t.total_paise)
     km = _km(_user_loc(user), r)
     eta = eta_minutes(max(i["prep_minutes"] for i in items), km)
-    # one live confirmation per user: invalidate any earlier unused ones
-    conn.execute("UPDATE confirmations SET expires_at=now() WHERE user_id=%s AND used_at IS NULL "
-                 "AND expires_at>now()", (user["id"],))
     cid = "cf_" + secrets.token_urlsafe(16)
     ttl = settings.confirmation_ttl_seconds
     row = conn.execute(
@@ -437,6 +447,7 @@ def place_order(conn, user, *, confirmation_id, acknowledge_high_value=False) ->
                         "and use the confirmation_id it returns.")
     if not isinstance(confirmation_id, str) or len(confirmation_id) > 100:
         raise invalid
+    cart, items = _load_cart(conn, user["id"], lock=True)
     c = conn.execute("SELECT * FROM confirmations WHERE id=%s AND user_id=%s FOR UPDATE",
                      (confirmation_id, user["id"])).fetchone()
     if not c:                                  # also covers another user's id: no existence leak
@@ -450,7 +461,6 @@ def place_order(conn, user, *, confirmation_id, acknowledge_high_value=False) ->
     if c["expires_at"] <= _now(conn):
         raise ToolError("CONFIRMATION_EXPIRED", "This confirmation expired (or was replaced by a "
                         "newer preview). Call preview_order again and re-confirm with the user.")
-    cart, items = _load_cart(conn, user["id"], lock=True)
     r = _validate_for_order(conn, user, cart, items)
     lines = _lines(items)
     if _cart_hash(r["id"], lines) != c["cart_hash"]:
