@@ -1,11 +1,11 @@
-"""REST API: accounts, profile, the evaluation token endpoint, and cart/order reads for the web UI."""
+"""REST API: accounts, profile, the evaluation token endpoint, and the commerce routes."""
 import hashlib
 import hmac
 import json
 from datetime import timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
 
@@ -16,6 +16,7 @@ from twiggy.config import settings
 from twiggy.db import connect
 from twiggy.errors import ToolError
 from twiggy.llm import GroqLLM, LLMError
+from twiggy.schemas import CartView, MenuResult, OrderOut, PreviewResult, SearchResult, TrackResult
 
 router = APIRouter(prefix="/api")
 
@@ -166,18 +167,103 @@ def update_me(patch: ProfilePatch, user: CurrentUser) -> dict:
     return _public(row)
 
 
+# ---- commerce routes: thin wrappers over tools.call_tool, so every rule in service.py applies exactly as on /mcp
+Id = Annotated[str, StringConstraints(min_length=1, max_length=60, pattern=r"^[\w-]+$")]
+Text = Annotated[str, StringConstraints(max_length=100, pattern=r"^[^\x00-\x1f]*$")]
+Rupees = Annotated[int, Field(ge=1, le=100_000)]
+Spice = Annotated[int, Field(ge=0, le=5)]
+
+
+class MenuQuery(BaseModel):
+    veg_only: bool = False
+    query: Text | None = None
+    max_price_rupees: Rupees | None = None
+    min_spice: Spice | None = None
+    max_spice: Spice | None = None
+
+
+class SearchQuery(BaseModel):
+    city: Text | None = None
+    name: Text | None = None
+    cuisine: Text | None = None
+    veg_only: bool = False
+    dish_query: Text | None = None
+    max_price_rupees: Rupees | None = None
+    min_rating: Annotated[float, Field(ge=0, le=5)] | None = None
+    max_eta_minutes: Annotated[int, Field(ge=1, le=240)] | None = None
+    min_spice: Spice | None = None
+    max_spice: Spice | None = None
+    include_closed: bool = False
+    sort: Literal["rating", "eta", "price"] = "rating"
+    limit: Annotated[int, Field(ge=1, le=10)] = 5
+
+
+class CartItemIn(BaseModel):
+    dish_id: Id
+    quantity: Annotated[int, Field(ge=0, le=20)] = 1
+    mode: Literal["add", "set"] = "add"
+    replace_cart: bool = False
+
+
+class PreviewIn(BaseModel):
+    max_total_rupees: Rupees | None = None
+
+
+class PlaceIn(BaseModel):
+    confirmation_id: Annotated[str, StringConstraints(max_length=100)]
+    acknowledge_high_value: bool = False
+
+
+def _tool(user: dict, name: str, args: dict, **kw):
+    """Run one commerce tool. A rule refusal becomes 404 (no such thing) or 409 (not allowed now)."""
+    try:
+        return tools.call_tool(user, name, args, **kw)
+    except ToolError as e:
+        raise _err(e, 404 if e.code.endswith("_NOT_FOUND") or e.code == "UNKNOWN_CITY" else 409) from None
+
+
+@router.get("/restaurants")
+def search(q: Annotated[SearchQuery, Query()], user: CurrentUser) -> SearchResult:
+    """Search restaurants. Only dishes that are safe for the user's diet and allergens are returned."""
+    return _tool(user, "search_restaurants", q.model_dump())
+
+
+@router.get("/restaurants/{restaurant_id}/menu")
+def menu(restaurant_id: Id, q: Annotated[MenuQuery, Query()], user: CurrentUser) -> MenuResult:
+    return _tool(user, "get_menu", {"restaurant_id": restaurant_id, **q.model_dump()})
+
+
 @router.get("/cart")
-def cart(user: CurrentUser) -> dict:
-    return tools.call_tool(user, "view_cart", {}, audit=False).model_dump(mode="json")
+def cart(user: CurrentUser) -> CartView:
+    return _tool(user, "view_cart", {}, audit=False)
+
+
+@router.post("/cart/items")
+def add_item(body: CartItemIn, user: CurrentUser) -> CartView:
+    """Add, change (mode 'set') or remove (mode 'set', quantity 0) a dish."""
+    return _tool(user, "add_to_cart", body.model_dump())
+
+
+@router.post("/orders/preview")
+def preview(body: PreviewIn, user: CurrentUser) -> PreviewResult:
+    """Validate the cart and get a confirmation_id. Orders nothing."""
+    return _tool(user, "preview_order", body.model_dump())
+
+
+@router.post("/orders", status_code=201)
+def place(body: PlaceIn, user: CurrentUser) -> OrderOut:
+    return _tool(user, "place_order", body.model_dump())
 
 
 @router.get("/orders/{order_id}")
-def order(order_id: str, user: CurrentUser) -> dict:
-    try:
-        args = {} if order_id == "latest" else {"order_id": order_id}
-        return tools.call_tool(user, "track_order", args, audit=False).model_dump(mode="json")
-    except ToolError as e:
-        raise _err(e, 404) from None
+def order(order_id: Id, user: CurrentUser) -> TrackResult:
+    """One order of this user; 'latest' for the newest."""
+    return _tool(user, "track_order", {} if order_id == "latest" else {"order_id": order_id}, audit=False)
+
+
+@router.post("/orders/{order_id}/cancel")
+def cancel(order_id: Id, user: CurrentUser) -> OrderOut:
+    return _tool(user, "cancel_order", {"order_id": order_id})
 
 
 class ChatIn(BaseModel):
