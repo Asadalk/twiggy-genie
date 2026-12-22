@@ -140,6 +140,8 @@ question that helps to find food. The question is arguably fine; we did not loos
 | 17 | + review items L1, L2, L4, L6, L7 (nothing aimed at F16) | 40/40 |
 | 18 | + second red-team review N1 to N4 | 40/40 |
 | 19 | + N5, N10, long chats (v1.0) | 40/40 |
+| 20 | + chat rules in code, sums in code | 38/40: #20 was a new bug (nothing found, but the user got a remark about totals), fixed; #1 gave up searching |
+| 21 | + that fix | 39/40: #2 searched for a dish called "lunch" twice and gave up; meal words are now ignored in searches |
 
 ### Red-team findings that the eval could not see (fixed 2026-12-22, each with a test that failed before)
 | Finding | What happened | Why the eval missed it |

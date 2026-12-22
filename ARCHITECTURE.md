@@ -75,6 +75,13 @@ system/tool messages). G6 names (`grounding.py`): each sentence is held back unt
 tool result or earlier in the conversation; otherwise the draft is sent back (at most twice) and then code answers with
 real dishes. G7 at most 5 searches per message (3 if nothing is found), then a plain "I couldn't find it".
 
+Chat rules (`restrictions.py`): allergies and diet from the user's messages are read by code in three scopes: `me` (this chat), `order` (somebody
+else, until the order is placed) and `wish` ("without dairy"). `chat_turn` puts them on the user object, and `tools.execute` merges them
+into the profile it has just read (`tighten`, which can only make it stricter). No tool argument carries them, so MCP clients see no change.
+
+Money (`sums.py`): the AI may repeat a tool's price. A sentence with a total, a calculation or "fits your limit" is replaced by a line that code
+calculated, before it is shown.
+
 G8 long chats (`memory.py`): the LLM sees the last 30 messages. The spending limit and the user's own sentences about what they must not eat are
 returned as `memory` in the `done` event, and the client sends them back on that message. So the page can send only the end of a long chat
 (`toSend` in `app.js`), and nothing the server needs is lost. These sentences reach the LLM as user text, never as system text. Clients may
