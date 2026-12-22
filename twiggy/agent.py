@@ -681,7 +681,7 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
                     st.lead = final_text = ""
                 break                                        # the reason and an offer are added below
             if st.money.replaced and not final_text.strip() and not settled and not gate.bad:
-                final_text = _render_options(st) if st.found else render_not_found(user, st) if st.searches else NO_SUM
+                final_text = st.request.reason_again() or _render_options(st) if st.found or st.request.reason_again() else render_not_found(user, st) if st.searches else NO_SUM
                 yield {"type": "token", "text": final_text}
             if (gate.bad or (empty and st.searches)) and not settled:
                 extra = _render_options(st) if st.found else render_not_found(user, st)

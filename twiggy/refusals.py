@@ -206,6 +206,11 @@ class Request:
     def reason(self) -> str:
         return " ".join(self.refused.values())
 
+    def reason_again(self) -> str:
+        """The reason from our last reply, for a "why?" that the AI answered with a sum of its own."""
+        first = (self.offered or "").split(". ")[0].rstrip(".")
+        return f"{first}. Which dish would you like instead?" if first.startswith("I can't order") else ""
+
     def names_one_of(self, text: str, found: dict) -> bool:
         said = f" {' '.join(words(text))} "
         return any(f" {' '.join(words(base_name(d['name'])))} " in said for d, _ in found.values())

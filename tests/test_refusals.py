@@ -168,6 +168,13 @@ async def test_the_ai_is_told_to_order_the_rest():
     assert "ALSO asked" not in llm.seen[0][0]["content"]
 
 
+async def test_why_after_a_limit_refusal_gets_the_reason():
+    """Live 2026-12-22: 'why?' was answered with 'I only give totals that the app has calculated'."""
+    _, h, _, _ = await refused(allergens=[], text="mysore masala dosa under 300", steps=[[call("search_restaurants", dish_query="dosa")], [say("Something else?")]])
+    ev, _ = await chat(mkuser("nonveg"), h, "why?", [[say("Because ₹272 plus ₹30 is ₹302, which exceeds your limit.")]])
+    assert "above your ₹300 limit. Which dish would you like instead?" in ev[-1]["text"] and ev[-1]["text"] == shown_text(ev)
+
+
 async def test_cart_changes_stay_possible():
     u, h = mkuser("nonveg", ["egg"]), []
     cart_add(u, DOSA)
