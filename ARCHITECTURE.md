@@ -79,6 +79,11 @@ Chat rules (`restrictions.py`): allergies and diet from the user's messages are 
 else, until the order is placed) and `wish` ("without dairy"). `chat_turn` puts them on the user object, and `tools.execute` merges them
 into the profile it has just read (`tighten`, which can only make it stricter). No tool argument carries them, so MCP clients see no change.
 
+Refused dishes (`refusals.py`): when the message names a dish the user cannot have (allergy, diet, closed, above their limit, not sold in their
+city), code writes the reason and answers every `add_to_cart` for a different dish with `ASK_FIRST`. It is allowed again when the user agrees to a
+dish Genie named, names one, or makes a new open request ("something spicy"). "why?" or "no" is not agreement: the reply's `memory.offer` keeps
+the question open. This is Genie's own gate; the MCP tools did not change.
+
 Money (`sums.py`): the AI may repeat a tool's price. A sentence with a total, a calculation or "fits your limit" is replaced by a line that code
 calculated, before it is shown.
 

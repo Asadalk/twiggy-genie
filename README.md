@@ -10,7 +10,7 @@ Live: https://twiggy-genie-bay-theta.vercel.app
 | M2 Commerce API (REST and MCP over one service layer: search, menu, cart, preview, orders; ETA, lifecycle PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, closed restaurants) | ✅ live |
 | M3 MCP server (`/mcp`, bearer auth, 8 typed tools, confirmation flow) | 🟡 live; verified with the official Python MCP client (`scripts/live_smoke.py`) and by hand with MCP Inspector v2.20; Claude Desktop not checked yet |
 | M4 Genie agent + web UI (streaming, visible tool calls, live cart panel, preview + yes) | ✅ live; names only dishes and restaurants a tool returned (checked in code, word-list based) |
-| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 914 tests in total |
+| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 955 tests in total |
 | M6 Evals (all 40 sample intents, 5 metrics) | ✅ reproducible script; 38 to 40 of 40 with a strict judge, see below |
 | G1 streaming + tool trace | ✅ live |
 | G2 preference memory, G3 live order push | ⬜ not started (order panel polls every 4 s) |
@@ -83,8 +83,8 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 - **Allergies and diet stated in the chat are read by word patterns, not understanding.** Code then enforces them on search, add, preview and
   place, on top of the profile. A sentence written in an unusual way can be missed; the profile is the safe place for an allergy.
   "I'm not allergic to X" takes back only what you said in the chat, never the profile. "My friend is allergic to X" covers the whole order.
-- **When Genie refuses a dish, it sometimes adds a different, safe one to the cart without saying why.** The preview names it, and nothing
-  is ordered without your yes.
+- **If you name a dish you cannot have, code says why and blocks any other dish until you agree.** The dish is found by a word list, so an
+  unusual name can be missed; then only the prompt asks Genie to do the same. The preview and your yes always apply.
 - **Totals are calculated by code, but a sum written in words** ("three hundred two") is not checked.
 - **The second confirmation cannot prove that a human answered** (N14). It needs two separate requests, but an MCP client can send them
   within a second. Genie itself always waits for the user's own yes.
@@ -97,15 +97,15 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 (`evals/judge.py`) that decides from the raw dataset and the database, never from the agent's own rules.
 It costs about $0.14. Results land in `evals/results/`.
 
-| Latest full run (`run22_v1_0_1.json`, 2026-12-22, on the v1.0.1 code) | |
+| Latest full run (`run23_v1_0_2.json`, 2026-12-22; one wording fix was made after it) | |
 |---|---|
-| **Task success** | **39/40**; the five recorded runs before it: 39, 38, 40, 40 and 40 of 40 |
+| **Task success** | **40/40**; the five recorded runs before it: 39, 39, 38, 40 and 40 of 40 |
 | Useless agent that always answers "What?" or an error (baseline) | 0/40 |
 | Agent that searches once, then says "Sorry, I can't do that" / lists eight common dishes / also asks one stock question | **17/40 / 18/40 / 23/40** |
 | Constraint violations (allergen, diet, budget, confirmation, price, ₹2,000, injection, closed, city) | 0 |
-| Avg tool calls per intent | 2.95 |
-| Latency per intent, p50 / p95 (agent time, local DB, 8 at a time) | 2.3s / 5.6s |
-| Tokens / cost (estimated at configured rates) | 971,458 / $0.1540 |
+| Avg tool calls per intent | 2.6 |
+| Latency per intent, p50 / p95 (agent time, local DB, 8 at a time) | 2.3s / 3.4s |
+| Tokens / cost (estimated at configured rates) | 799,516 / $0.1281 |
 
 **Read this honestly:** the score moves by a point or two between runs because the LLM is not deterministic. Early runs reported
 40/40, but a red-team review showed that the judge was too lenient: an agent that only returned errors passed 22/40. With the
