@@ -2,11 +2,12 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from twiggy.api import router
+from twiggy.errors import internal_error
 from twiggy.mcp_server import BearerAuth, build_mcp
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -24,6 +25,10 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title="Twiggy", lifespan=lifespan)
     app.include_router(router)
+
+    @app.exception_handler(Exception)
+    async def unexpected(request: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse({"detail": internal_error(request.url.path, exc).as_dict()}, status_code=500)
 
     @app.get("/health")
     def health() -> dict:

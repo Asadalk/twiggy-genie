@@ -6,10 +6,11 @@ writes an audit row (even for failures) and a structured log line. Tokens are ne
 import json
 import logging
 import time
+import unicodedata
 
 from twiggy import service
 from twiggy.db import connect
-from twiggy.errors import ToolError
+from twiggy.errors import ToolError, internal_error
 
 log = logging.getLogger("twiggy.tools")
 
@@ -37,6 +38,23 @@ def execute(conn, user: dict, fn, args: dict):
 def run_tool(user: dict, tool: str, fn, args: dict, *, audit: bool = True):
     """Execute one tool call for an authenticated user. Raises ToolError on any block.
     audit=False is only for the web page refreshing its own panels (it polls every 4 s)."""
+    _check_text(args)
+    try:
+        return _run_audited(user, tool, fn, args, audit)
+    except ToolError:
+        raise
+    except Exception as e:  # noqa: BLE001 - whatever it is, its text must not reach the client
+        raise internal_error(tool, e) from None
+
+
+def _check_text(args: dict) -> None:
+    """Text no tool can use: control characters (Postgres rejects NUL), broken Unicode, absurd length."""
+    for name, v in args.items():
+        if isinstance(v, str) and (len(v) > 200 or any(unicodedata.category(ch) in ("Cc", "Cs") for ch in v)):
+            raise ToolError("INVALID_INPUT", f"'{name}' must be plain text of at most 200 characters.")
+
+
+def _run_audited(user: dict, tool: str, fn, args: dict, audit: bool):
     t0 = time.perf_counter()
     err: ToolError | None = None
     res = None

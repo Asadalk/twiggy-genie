@@ -6,12 +6,14 @@ agent can be tested with a scripted fake. Events yielded by `stream`:
 """
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 
 import httpx
 
 from twiggy.config import settings
 
+log = logging.getLogger("twiggy.llm")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
@@ -40,10 +42,11 @@ class GroqLLM:
                 except httpx.TransportError as e:   # connect/read errors, dropped connections...
                     last_err = f"{model}: {type(e).__name__}"
                     if emitted:               # half a reply already went out: retrying would duplicate it
-                        raise LLMError(f"LLM connection dropped mid-reply ({last_err})") from e
+                        raise LLMError("The connection to the AI service dropped mid-reply") from e
                 if attempt == 0:
                     await asyncio.sleep(0.5)
-        raise LLMError(f"LLM unavailable: {last_err}")
+        log.error("LLM unavailable: %s", last_err)
+        raise LLMError("The AI service is not available right now")
 
     async def _stream_one(self, model, messages, tools):
         body = {"model": model, "messages": messages, "tools": tools, "tool_choice": "auto",
@@ -57,7 +60,8 @@ class GroqLLM:
             if r.status_code == 429 or r.status_code >= 500:
                 raise _Retryable(f"{model}: HTTP {r.status_code}")
             if r.status_code != 200:
-                raise LLMError(f"{model}: HTTP {r.status_code} {(await r.aread())[:200]!r}")
+                log.error("LLM %s HTTP %s: %r", model, r.status_code, (await r.aread())[:300])   # may name our account
+                raise LLMError("The AI service refused the request")
             async for line in r.aiter_lines():
                 if not line.startswith("data:"):
                     continue

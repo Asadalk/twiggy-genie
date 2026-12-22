@@ -15,14 +15,18 @@ from twiggy.address import address_problem, default_address
 from twiggy.allergens import normalize_allergens
 from twiggy.config import settings
 from twiggy.db import connect
-from twiggy.errors import ToolError
+from twiggy.errors import ToolError, internal_error
 from twiggy.llm import GroqLLM, LLMError
 from twiggy.schemas import CartView, MenuResult, OrderOut, PreviewResult, SearchResult, TrackResult
 
 router = APIRouter(prefix="/api")
 
 Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
-Allergen = Annotated[str, StringConstraints(min_length=1, max_length=30)]
+PLAIN = r"^[^\x00-\x1f\x7f]*$"               # no control characters: Postgres rejects NUL
+Allergen = Annotated[str, StringConstraints(min_length=1, max_length=30, pattern=PLAIN)]
+City = Annotated[str, StringConstraints(min_length=2, max_length=40, pattern=PLAIN)]
+Name = Annotated[str, StringConstraints(max_length=80, pattern=PLAIN)]
+Address = Annotated[str, StringConstraints(max_length=200, pattern=PLAIN)]
 # generous on purpose: automated judges may create many users quickly from one address
 EVAL_PER_IP_PER_HOUR = 600
 EVAL_GLOBAL_PER_HOUR = 10_000
@@ -31,15 +35,15 @@ EVAL_GLOBAL_PER_HOUR = 10_000
 class EvalTokenIn(BaseModel):
     diet: Diet
     allergens: list[Allergen] = Field(default_factory=list, max_length=12)
-    city: Annotated[str, StringConstraints(min_length=2, max_length=40)]
+    city: City
     budget: int | None = Field(default=None, ge=1, le=100_000)
 
 
 class SignupIn(EvalTokenIn):
     email: EmailStr
     password: Annotated[str, StringConstraints(min_length=8, max_length=128)]
-    name: Annotated[str, StringConstraints(max_length=80)] = ""
-    address: Annotated[str, StringConstraints(max_length=200)] = ""
+    name: Name = ""
+    address: Address = ""
 
 
 class LoginIn(BaseModel):
@@ -48,11 +52,11 @@ class LoginIn(BaseModel):
 
 
 class ProfilePatch(BaseModel):
-    name: Annotated[str, StringConstraints(max_length=80)] | None = None
+    name: Name | None = None
     diet: Diet | None = None
     allergens: list[Allergen] | None = Field(default=None, max_length=12)
-    city: Annotated[str, StringConstraints(min_length=2, max_length=40)] | None = None
-    address: Annotated[str, StringConstraints(max_length=200)] | None = None
+    city: City | None = None
+    address: Address | None = None
     budget: int | None = Field(default=None, ge=1, le=100_000)
 
 
@@ -192,7 +196,7 @@ def update_me(patch: ProfilePatch, user: CurrentUser) -> dict:
 
 # ---- commerce routes: thin wrappers over tools.call_tool, so every rule in service.py applies exactly as on /mcp
 Id = Annotated[str, StringConstraints(min_length=1, max_length=60, pattern=r"^[\w-]+$")]
-Text = Annotated[str, StringConstraints(max_length=100, pattern=r"^[^\x00-\x1f]*$")]
+Text = Annotated[str, StringConstraints(max_length=100, pattern=PLAIN)]
 Rupees = Annotated[int, Field(ge=1, le=100_000)]
 Spice = Annotated[int, Field(ge=0, le=5)]
 
@@ -242,7 +246,9 @@ def _tool(user: dict, name: str, args: dict, **kw):
     try:
         return tools.call_tool(user, name, args, **kw)
     except ToolError as e:
-        raise _err(e, 404 if e.code.endswith("_NOT_FOUND") or e.code == "UNKNOWN_CITY" else 409) from None
+        status = {"INTERNAL_ERROR": 500, "INVALID_INPUT": 422, "UNKNOWN_CITY": 404}.get(
+            e.code, 404 if e.code.endswith("_NOT_FOUND") else 409)
+        raise _err(e, status) from None
 
 
 @router.get("/restaurants")
@@ -307,5 +313,7 @@ def chat(body: ChatIn, request: Request, user: CurrentUser) -> StreamingResponse
                 yield f"data: {json.dumps(ev, ensure_ascii=False, default=str)}\n\n"
         except LLMError as e:
             yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+        except Exception as e:  # noqa: BLE001 - the stream has started, so no 500 is possible any more
+            yield f"data: {json.dumps({'type': 'error', 'message': internal_error('chat', e).message})}\n\n"
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

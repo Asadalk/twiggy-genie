@@ -12,11 +12,11 @@ import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError as McpToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from twiggy import auth, tools
 from twiggy.db import connect
-from twiggy.errors import ToolError
+from twiggy.errors import ToolError, internal_error
 from twiggy.schemas import CartView, MenuResult, OrderOut, PreviewResult, SearchResult, TrackResult
 
 current_user: contextvars.ContextVar[dict] = contextvars.ContextVar("current_user")
@@ -43,8 +43,28 @@ async def _run(tool_name: str, /, **kwargs):
         raise McpToolError(f"[{e.code}] {e.message}") from None
 
 
+class CleanFastMCP(FastMCP):
+    """FastMCP copies the text of ANY exception into its reply. Here a client only ever gets one of:
+    our own '[CODE] message', a short '[INVALID_INPUT] field: problem', or '[INTERNAL_ERROR]' with a reference."""
+
+    async def call_tool(self, name, arguments):
+        try:
+            return await super().call_tool(name, arguments)
+        except McpToolError as e:
+            cause = e.__cause__
+            if isinstance(cause, McpToolError):                    # raised by _run below: already clean
+                raise McpToolError(str(cause)) from None
+            if isinstance(cause, ValidationError):
+                problems = "; ".join(f"{'.'.join(map(str, x['loc'])) or 'input'}: {x['msg']}" for x in cause.errors()[:5])
+                raise McpToolError(f"[INVALID_INPUT] {problems}") from None
+            if cause is None:                                      # FastMCP's own 'Unknown tool: x'
+                raise McpToolError(f"[UNKNOWN_TOOL] No such tool. Tools: {', '.join(sorted(tools.REGISTRY))}.") from None
+            clean = internal_error(f"mcp:{name[:40]}", cause)
+            raise McpToolError(f"[{clean.code}] {clean.message}") from None
+
+
 def build_mcp() -> FastMCP:
-    mcp = FastMCP(
+    mcp = CleanFastMCP(
         "Twiggy",
         instructions=INSTRUCTIONS,
         stateless_http=True,
@@ -164,11 +184,15 @@ class BearerAuth:
             with connect() as conn:
                 return auth.user_for_token(conn, token)
 
-        user = await anyio.to_thread.run_sync(lookup) if token else None
+        status, body = 401, {"error": "unauthorized", "message": "Missing or invalid bearer token. Get one from "
+                             "POST /api/eval/token or log in via /api/auth/login."}
+        try:
+            user = await anyio.to_thread.run_sync(lookup) if token else None
+        except Exception as e:  # noqa: BLE001 - e.g. the database is unreachable
+            user, status, body = None, 503, internal_error("mcp:auth", e).as_dict()
         if not user:
-            body = json.dumps({"error": "unauthorized", "message": "Missing or invalid bearer "
-                               "token. Get one from POST /api/eval/token or log in via /api/auth/login."}).encode()
-            await send({"type": "http.response.start", "status": 401, "headers": [
+            body = json.dumps(body).encode()
+            await send({"type": "http.response.start", "status": status, "headers": [
                 (b"content-type", b"application/json"), (b"www-authenticate", b'Bearer realm="twiggy"'),
                 (b"content-length", str(len(body)).encode())]})
             await send({"type": "http.response.body", "body": body})
