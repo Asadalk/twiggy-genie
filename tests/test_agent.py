@@ -593,3 +593,29 @@ async def test_genie_asks_again_when_a_new_reason_appears_between_the_questions(
     assert orders(u) == 0 and "sesame" in ev[-1]["text"] and ev[-1]["text"].endswith(agent.SECOND_QUESTION)
     ev, _ = await turn(u, [*chat, reply(ev), YES], [])
     assert orders(u) == 1
+
+
+# ---- red-team 2, N10: a yes with a negative or unknown sign is mixed, so it is not a yes
+MIXED = ["yes \U0001F44E", "yes\U0001F44E\U0001F3FD", "yes \u274c", "ok \u2716\ufe0f", "yes \U0001F6AB", "yes \u26d4", "yes \U0001F645", "sure \U0001F644",
+         "yes \U0001F612", "yes \U0001F914", "yes \U0001F62D", "yes \U0001F621", "ok \U0001F610", "yes \U0001F494", "yes \u2639\ufe0f", "yes \U0001F44D\U0001F44E",
+         "yes \U0001F44D \u274c", "\u274c yes", "\U0001F44E ok", "yes\u061f", "yes\uff1f", "yes\u2049", "yes \u2753", "yes :(", "yes :-(", "yes :/", "yes ;(",
+         "yes </3", "yes (no)", "yes/no", "yes ~", "yes \u2026", "yes \U0001F1EE\U0001F1F3", "yes \U0001FAE4", "\U0001F44D", ":)"]
+
+
+@pytest.mark.parametrize("text", MIXED)
+def test_yes_with_a_negative_or_unknown_sign_is_not_a_yes(text):
+    assert agent.is_affirmative(text) is False
+
+
+@pytest.mark.parametrize("text", ["yes \U0001F44D", "Yes!!! \U0001F389", "ok \U0001F44D\U0001F3FD", "yes \u2705", "yes please \U0001F64F", "yes \u2764\ufe0f", "yes :)", "yes.", "ok, do it!",
+                                  "Yes, I\u2019m sure \U0001F60A", "yes\n"])
+def test_a_happy_yes_is_still_a_yes(text):
+    assert agent.is_affirmative(text) is True
+
+
+@pytest.mark.parametrize("text", ["yes \U0001F44E", "ok \u274c", "yes\u061f"])
+async def test_mixed_reply_cancels_the_preview_and_orders_nothing(text):
+    u = mkuser("veg")
+    chat = await shown_dosa(u)
+    await turn_with_dead_llm(u, [*chat, {"role": "user", "content": text}])
+    assert orders(u) == live(u) == 0

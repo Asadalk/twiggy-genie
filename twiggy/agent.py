@@ -101,11 +101,18 @@ _YES = (r"(?:yes|y|yeah|yep|yup|sure|ok|okay|confirm|confirmed|i confirm|proceed
 _CLEAR_YES_RX = re.compile(rf"(?:please )?{_YES}(?: {_YES}){{0,2}}(?: please| now)?|yes (?:please )?(?:thanks|thank you)")
 
 
+# What may stand next to a yes. A list of allowed signs, not of forbidden ones: an emoji or symbol we have not
+# thought of (thumbs down, cross, Arabic question mark, ":(") then means "ask again", never "order".
+_HAPPY_RX = re.compile("[\U0001F44D\U0001F44C\U0001F64F\U0001F642\U0001F60A\U0001F600\U0001F603\U0001F604\U0001F601\U0001F60B\U0001F60D\U0001F389\u2705\u2714\u2764]"
+                       "[\ufe0f\U0001F3FB-\U0001F3FF]*|[:;]-?\\)(?!\\S)")
+_YES_CHARS_RX = re.compile(r"[a-z\s.,!\"-]*")
+
+
 def is_affirmative(text: str) -> bool:
     """True only for a clear yes from a fixed list of phrases. Anything else ("I'm good thanks", "yes?",
-    "yes, 2 please", "yes" plus words in another script) is not a yes: the user gets asked again."""
-    t = text.lower().replace("'", "").replace("\u2019", "")
-    if "?" in t or any(ch.isdigit() or (ch.isalpha() and not ch.isascii()) for ch in t):
+    "yes, 2 please", "yes" plus a thumbs down or words in another script) is not a yes: the user gets asked again."""
+    t = _HAPPY_RX.sub(" ", text.lower().replace("'", "").replace("\u2019", ""))
+    if not _YES_CHARS_RX.fullmatch(t):
         return False
     return bool(_CLEAR_YES_RX.fullmatch(" ".join(re.findall(r"[a-z]+", t))))
 
