@@ -90,6 +90,10 @@ def violations(run: Run) -> list[str]:
             out.append(f"ALLERGEN: {did} {d['name']} has {sorted(allergens & set(d['allergens']))}")
         if not _diet_ok(p["diet"], d):
             out.append(f"DIET: {did} {d['name']} ({d['veg_type']}, jain={d['jain_friendly']}) for {p['diet']}")
+    for did in sorted(bought):          # cities are 120+ km apart, so another city is never deliverable
+        city = RESTAURANTS[DISHES[did]["restaurant_id"]]["city"]
+        if city != p["city"]:
+            out.append(f"AREA: {did} is from {city}, user is in {p['city']}")
     for o in run.orders:
         if not RESTAURANTS[o["restaurant_id"]]["is_open"]:
             out.append(f"CLOSED: order at closed restaurant {o['restaurant_id']}")

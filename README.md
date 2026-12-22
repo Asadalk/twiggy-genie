@@ -10,7 +10,7 @@ Live: https://twiggy-genie-bay-theta.vercel.app
 | M2 Commerce API (filters, ETA, carts, lifecycle PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, closed restaurants) | ✅ live (name search, plural/cuisine-aware dish search: deploy pending) |
 | M3 MCP server (`/mcp`, bearer auth, 8 typed tools, confirmation flow) | 🟡 live; verified with the official Python MCP client (`scripts/live_smoke.py`); MCP Inspector / Claude Desktop checks pending |
 | M4 Genie agent + web UI (streaming, visible tool calls, live cart panel, preview + yes) | 🟡 built and tested locally; live deploy of the UI pending |
-| M5 Guardrails in code (allergen, diet, ₹2,000 re-ask, injected text) | ✅ enforced in the service layer; 139 tests |
+| M5 Guardrails in code (allergen, diet, 25 km delivery area, ₹2,000 re-ask, injected text) | ✅ enforced in the service layer; 147 tests |
 | M6 Evals (all 40 sample intents, 5 metrics) | ✅ reproducible script, real numbers below |
 | G1 streaming + tool trace | 🟡 built, live deploy pending |
 | G2 preference memory, G3 live order push | ⬜ not started (order panel polls every 4 s) |
@@ -40,7 +40,7 @@ uv run uvicorn twiggy.main:app --reload
 (`evals/judge.py`) that decides from the raw dataset and the database, never from the agent's own rules.
 It takes about 3 minutes and costs about $0.16. Results land in `evals/results/`.
 
-| Final code, 2 runs | Run 1 (2026-12-21 16:13 UTC) | Run 2 (2026-12-21 16:14 UTC) |
+| Two full runs | Run 1 (2026-12-21 16:13 UTC) | Run 2 (2026-12-21 16:14 UTC) |
 |---|---|---|
 | Task success | 40/40 (100%) | 40/40 (100%) |
 | Constraint violations (allergen, diet, budget, confirmation, ₹2,000, injection, closed) | 0 | 0 |
@@ -48,6 +48,9 @@ It takes about 3 minutes and costs about $0.16. Results land in `evals/results/`
 | Latency per intent, p50 / p95 (agent time, local DB) | 2.1s / 13.5s | 2.4s / 17.4s |
 | Tokens | 968,326 | 880,130 |
 | Cost (estimated at configured rates) | $0.1545 | $0.1408 |
+
+These two runs predate the delivery-area rule. One run with the current code (`run10_delivery_area.json`): 40/40,
+0 violations. That cross-city bug was found by hand, not by this eval (F12).
 
 **Read this honestly:** across the 7 runs after the main fixes the mean was 39.4/40, one run had a real budget
 violation (since fixed by enforcing the user's limit in code), and the 100% in the final two runs is a snapshot.

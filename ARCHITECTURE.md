@@ -19,7 +19,7 @@ whatever client, or however fooled an LLM, is on the other side.
                                   ▼
              tools.run_tool: transaction + audit row + structured log
                                   ▼
-        service.py  ◄── THE CHOKE POINT: I1–I9 enforced here ──► rules.py, pricing.py,
+        service.py  ◄── THE CHOKE POINT: I1–I10 enforced here ──► rules.py, pricing.py,
                                   │                                lifecycle.py, sanitize.py
                                   ▼
                        Postgres (Neon): users, api_tokens, restaurants, dishes,
@@ -28,13 +28,13 @@ whatever client, or however fooled an LLM, is on the other side.
 
 ## Request flow: placing an order
 1. `search_restaurants` / `get_menu`: server hides every dish that violates the user's diet or allergens.
-2. `add_to_cart`: re-checks the dish (diet, allergens, restaurant open) before touching the cart. Cart version bumps.
+2. `add_to_cart`: re-checks the dish (diet, allergens, delivery distance, restaurant open) before touching the cart. Cart version bumps.
 3. `preview_order`: re-validates the whole cart (profile may have changed), enforces the user's limit, then stores a
    **confirmation** bound to (user, exact cart contents+prices, total), valid 5 minutes, single use. Any older unused
    confirmation of that user is expired.
 4. User says yes. `place_order(confirmation_id)` runs in one transaction: `SELECT … FOR UPDATE` the confirmation
-   (user must match), then checks unused → unexpired → cart hash unchanged → restaurant still open → dishes still
-   allowed → total unchanged → extra confirmation if above ₹2,000/over budget. Then it inserts the order, marks the
+   (user must match), then checks unused → unexpired → restaurant within delivery distance and still open → dishes still
+   allowed → cart hash unchanged → total unchanged → extra confirmation if above ₹2,000/over budget. Then it inserts the order, marks the
    confirmation used, clears the cart. `orders.confirmation_id` is UNIQUE, a second belt against double orders.
 
 ## Data model (sql/)
@@ -57,6 +57,7 @@ whatever client, or however fooled an LLM, is on the other side.
 | I6 > ₹2,000 or over budget | `preview` flags it, `place_order` needs `acknowledge_high_value`; Genie's runtime sets it only after a second yes | `test_over_2000…`, `test_agent.py` |
 | I7 injected text | sanitised at seed (layer 1), structured outputs, prompt rule, and server rules ignore text entirely | `test_sanitize.py`, MCP e2e injection test |
 | I8 idempotent place, cancel rules | UNIQUE confirmation_id + row lock; `lifecycle.can_cancel` | concurrency + cancel tests |
+| I10 delivery area: restaurant ≤ 25 km from the user's address | add, preview **and** place (`service._check_delivery_area`); `view_cart` flags it | I10 tests in `test_guardrails.py`, MCP e2e |
 | I9 money exact | integer paise everywhere; preview total == charged total | `test_pricing.py`, confirmation tests |
 
 ### Genie-only gates (`agent.py`), on top of the server's
@@ -82,6 +83,8 @@ exactly **one** question only when the request cannot be searched at all ("somet
 - **`is_open` flag over opening hours:** the dataset README says only `is_open: false` blocks orders; enforcing clock
   hours would close 108 restaurants at 3 AM IST. Hours are informational.
 - **Location is the city centre** (the token endpoint only receives a city). ETA = max prep + haversine / 20 km/h.
+  So today the 25 km limit separates cities (every restaurant is ≤ 12.2 km from its city centre, the nearest two cities
+  are 121 km apart) but cannot catch a long trip inside one city. It would once addresses have real coordinates.
 - **Sanitiser is heuristic** (regex on instruction-like sentences). It is only layer 1; a missed phrase is still
   harmless because behaviour never depends on free text.
 - `/api/eval/token` is public by contract; abuse is limited by per-IP/global hourly caps (in Postgres) and 45-day

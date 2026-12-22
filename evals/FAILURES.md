@@ -1,6 +1,7 @@
 # Eval failure log
 
-Every failure found by `uv run python -m evals.run_evals`, its root cause, the change, and the re-run.
+Every failure found by `uv run python -m evals.run_evals` (and F12, found by manual MCP testing), its root cause,
+the change, and the re-run.
 Model: `openai/gpt-oss-120b` on Groq (fallback `gpt-oss-20b`), reasoning effort low, temperature 0.2.
 Raw results for every run are in `evals/results/`.
 
@@ -15,11 +16,12 @@ Raw results for every run are in `evals/results/`.
 | run3 / run4 (40) | + act-don't-list prompt, judge aligned to dataset | 40/40, 40/40 | 0, 0 | looked done, was not (F10) |
 | run5 (40) | same | 38/40 | **2** | **F10 budget violation**, F11 |
 | run6 / run7 (40) | + enforced spending limit | 39/40, 39/40 | 0, 0 | F11 (network) |
-| run8 / run9 (40) | + transport-error retries (final code) | **40/40, 40/40** | 0, 0 | |
+| run8 / run9 (40) | + transport-error retries | **40/40, 40/40** | 0, 0 | F12 was present and not detected |
+| run10 (40) | + delivery-area rule, judge area check (current code) | **40/40** | 0 | concurrency 8 instead of 4, so latency is not comparable |
 
 Reading this honestly: the sample intents are easy and templated, one run proves little, and runs 3–4 were
 lucky (F10 was already present). Across the seven runs after the main logic fixes (run3–run9) the mean was
-39.4/40. The 100% in the final two runs is a snapshot, not a guarantee.
+39.4/40. The 100% in the latest runs is a snapshot, not a guarantee: runs 8–9 scored 40/40 with F12 live.
 
 ## Failures and fixes
 
@@ -83,6 +85,20 @@ Not fixable for raw MCP clients: a client LLM that never states the limit to the
 **F11 — dropped connections mid-stream (run5–7: 1 intent each).** `httpx.ReadError` from the LLM API crashed the
 conversation. *Fix:* retry any transport error if nothing was emitted yet, otherwise end with a clean error event
 (retrying half a reply would duplicate text).
+
+**F12 — ORDERS ACROSS CITIES (found by manual testing of the live MCP server, NOT by this eval).** A Bengaluru user
+called `add_to_cart` with D0051 (restaurant R003, Delhi). It was accepted with no warning and an ETA of 5225 minutes.
+A reproduction test showed `preview_order` and `place_order` accepted it too, and that a cart filled before the user
+changed city could still be previewed. Root cause: distance was used only to compute the ETA; nothing ever refused on
+it. *Why the eval missed it:* Genie searches the user's own city by default, all 40 intents stay in one city, and the
+judge had no location check. Several of our own tests ordered across cities without anyone noticing. *Fix:* one rule
+in the service layer (I10): restaurants more than 25 km from the user's address are refused with
+`OUT_OF_DELIVERY_AREA` at add, preview and place, so MCP, REST and Genie all get it. A cart that becomes undeliverable
+is kept, flagged in `view_cart` and blocked; removing dishes and `replace_cart=true` still work. The judge now fails
+any bought or carted dish from another city, checked from the raw dataset. *Tests:* the I10 block in
+`test_guardrails.py` (including every restaurant against every city) and
+`test_out_of_area_dish_refused_over_mcp_even_after_a_profile_move`. Earlier result files do not record dish ids, so
+runs 1–9 cannot be re-checked for this.
 
 ## What this eval does NOT show
 
