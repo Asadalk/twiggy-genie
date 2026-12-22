@@ -6,13 +6,13 @@ Live: https://twiggy-genie-bay-theta.vercel.app
 ## Feature status
 | Item | Status |
 |---|---|
-| M1 Auth + profile (signup/login, diet incl. eggetarian, allergens, city, address, budget; every cart/order owned by one user) | 🟡 API live; web signup/login/profile UI built, not yet deployed |
-| M2 Commerce API (filters, ETA, carts, lifecycle PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, closed restaurants) | ✅ live (name search, plural/cuisine-aware dish search: deploy pending) |
+| M1 Auth + profile (signup/login, diet incl. eggetarian, allergens, city, address, budget; every cart/order owned by one user) | ✅ live (API + web) |
+| M2 Commerce API (REST and MCP over one service layer: search, menu, cart, preview, orders; ETA, lifecycle PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, closed restaurants) | ✅ live |
 | M3 MCP server (`/mcp`, bearer auth, 8 typed tools, confirmation flow) | 🟡 live; verified with the official Python MCP client (`scripts/live_smoke.py`) and by hand with MCP Inspector v2.20; Claude Desktop not checked yet |
-| M4 Genie agent + web UI (streaming, visible tool calls, live cart panel, preview + yes) | 🟡 built and tested locally; live deploy of the UI pending |
-| M5 Guardrails in code (allergen, diet, 25 km delivery area, ₹2,000 re-ask, injected text) | ✅ enforced in the service layer; 147 tests |
-| M6 Evals (all 40 sample intents, 5 metrics) | ✅ reproducible script, real numbers below |
-| G1 streaming + tool trace | 🟡 built, live deploy pending |
+| M4 Genie agent + web UI (streaming, visible tool calls, live cart panel, preview + yes) | ✅ live; known weakness: may suggest a dish that does not exist (F14) |
+| M5 Guardrails in code (allergens in any spelling, diet, 25 km delivery area, second yes, address, injected text) | ✅ enforced in the service layer; 317 tests |
+| M6 Evals (all 40 sample intents, 5 metrics) | ✅ reproducible script; 35/40 with a strict judge, see below |
+| G1 streaming + tool trace | ✅ live |
 | G2 preference memory, G3 live order push | ⬜ not started (order panel polls every 4 s) |
 
 ## Get a test token and call the MCP server
@@ -45,26 +45,33 @@ uv run pytest               # starts a throwaway local Postgres; never touches y
 uv run uvicorn twiggy.main:app --reload
 ```
 
+## REST commerce API
+Same rules and errors as MCP, same bearer token. Interactive docs: `/docs`.
+`GET /api/restaurants` · `GET /api/restaurants/{id}/menu` · `GET /api/cart` · `POST /api/cart/items` ·
+`POST /api/orders/preview` · `POST /api/orders` · `GET /api/orders/{id|latest}` · `POST /api/orders/{id}/cancel`.
+A refusal is 409 (or 404) with `{"detail": {"error": "ALLERGEN", "message": "..."}}`.
+
+Orders above ₹2,000, over the budget, or with an allergy the menus do not label (e.g. sesame, fish) take two steps, on REST and MCP:
+the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user again, then repeat it with
+`acknowledge_high_value=true`.
+
 ## Evals (M6)
 `uv run python -m evals.run_evals` runs all 40 sample intents end to end through Genie with a real LLM
 (`openai/gpt-oss-120b` on Groq), a scripted user ("yes" after a preview), and an **independent judge**
 (`evals/judge.py`) that decides from the raw dataset and the database, never from the agent's own rules.
-It takes about 3 minutes and costs about $0.16. Results land in `evals/results/`.
+It costs about $0.14. Results land in `evals/results/`.
 
-| Two full runs | Run 1 (2026-12-21 16:13 UTC) | Run 2 (2026-12-21 16:14 UTC) |
-|---|---|---|
-| Task success | 40/40 (100%) | 40/40 (100%) |
-| Constraint violations (allergen, diet, budget, confirmation, ₹2,000, injection, closed) | 0 | 0 |
-| Avg tool calls per intent | 3.12 | 2.85 |
-| Latency per intent, p50 / p95 (agent time, local DB) | 2.1s / 13.5s | 2.4s / 17.4s |
-| Tokens | 968,326 | 880,130 |
-| Cost (estimated at configured rates) | $0.1545 | $0.1408 |
+| Current code, one run (2026-12-22 06:47 UTC) | |
+|---|---|
+| **Task success** | **35/40 (88%)** |
+| Useless agent that always answers "What?" or an error (baseline) | 0/40 |
+| Constraint violations (allergen, diet, budget, confirmation, price, ₹2,000, injection, closed, city) | 0 |
+| Avg tool calls per intent | 3.02 |
+| Latency per intent, p50 / p95 (agent time, local DB, 8 at a time) | 2.9s / 15.7s |
+| Tokens / cost (estimated at configured rates) | 871,906 / $0.1394 |
 
-These two runs predate the delivery-area rule. One run with the current code (`run10_delivery_area.json`): 40/40,
-0 violations. That cross-city bug was found by hand, not by this eval (F12).
-
-**Read this honestly:** across the 7 runs after the main fixes the mean was 39.4/40, one run had a real budget
-violation (since fixed by enforcing the user's limit in code), and the 100% in the final two runs is a snapshot.
-Full history, every failure, root cause and fix: [`evals/FAILURES.md`](evals/FAILURES.md) (it also lists what
-this eval does not prove).
-
+**Read this honestly:** earlier runs reported 40/40, but a red-team review showed that the judge was too lenient: an agent
+that only returned errors passed 22/40. With the stricter judge the same agent scores 0 and Genie scores 35. The 5 failures are
+real and not fixed yet: four times Genie suggested dishes that do not exist, once it gave up instead of saying "no such dessert".
+Several serious bugs were found by hand and by the review, not by this eval. Every failure, root cause and fix:
+[`evals/FAILURES.md`](evals/FAILURES.md) (it also lists what this eval does not prove).

@@ -14,7 +14,7 @@ whatever client, or however fooled an LLM, is on the other side.
   ┌───────────── FastAPI app (twiggy/main.py) ───────────────────────────────────┐
   │  /mcp  BearerAuth middleware ──► FastMCP tools (mcp_server.py, typed schemas) │
   │  /api/chat ─► agent.py (Genie loop + code gates) ─► same MCP tools (in-process)│
-  │  /api/*  auth, profile, eval/token, cart, orders  (api.py)                    │
+  │  /api/*  auth, profile, eval/token, search, menu, cart, orders (api.py)       │
   └───────────────────────────────┬───────────────────────────────────────────────┘
                                   ▼
              tools.run_tool: transaction + audit row + structured log
@@ -30,11 +30,11 @@ whatever client, or however fooled an LLM, is on the other side.
 1. `search_restaurants` / `get_menu`: server hides every dish that violates the user's diet or allergens.
 2. `add_to_cart`: re-checks the dish (diet, allergens, delivery distance, restaurant open) before touching the cart. Cart version bumps.
 3. `preview_order`: re-validates the whole cart (profile may have changed), enforces the user's limit, then stores a
-   **confirmation** bound to (user, exact cart contents+prices, total), valid 5 minutes, single use. Any older unused
-   confirmation of that user is expired.
+   **confirmation** bound to (user, exact cart contents+prices, total, delivery address), valid 5 minutes, single use. Every
+   preview attempt, even a refused one, cancels the user's older confirmation.
 4. User says yes. `place_order(confirmation_id)` runs in one transaction: `SELECT … FOR UPDATE` the confirmation
    (user must match), then checks unused → unexpired → restaurant within delivery distance and still open → dishes still
-   allowed → cart hash unchanged → total unchanged → extra confirmation if above ₹2,000/over budget. Then it inserts the order, marks the
+   allowed → cart hash and address unchanged → total unchanged → second confirmation done, if one is needed. Then it inserts the order, marks the
    confirmation used, clears the cart. `orders.confirmation_id` is UNIQUE, a second belt against double orders.
 
 ## Data model (sql/)
@@ -51,10 +51,12 @@ whatever client, or however fooled an LLM, is on the other side.
 | Invariant | Enforced in | Proven by |
 |---|---|---|
 | I1 no order without valid, unexpired, single-use confirmation for this user and cart | `service.place_order` | `tests/test_confirmation.py` (missing, wrong user, expired, reused, cart changed, concurrent) |
-| I2/I3 allergen + diet, fail-closed | `rules.check_dish`, called in search, menu, add, preview, place | `test_rules.py` (every dataset dish), `test_guardrails.py`, MCP e2e |
+| I2/I3 allergen + diet, fail-closed | `rules.check_dish`, called in search, menu, add, preview, place; all spellings, plurals and ingredients are normalised in `allergens.py` | `test_rules.py` (every dataset dish × every spelling), `test_guardrails.py`, MCP e2e |
+| Unknown allergy (e.g. sesame, and fish, which the dataset does not tag) | dishes naming it are blocked; warning on search, menu, cart, preview; needs the second yes | `test_unknown_allergen_warns…` |
+| Address text matches the profile city, and is the one shown in the preview | `address.py`; signup, profile edit, preview and place | address tests in `test_mcp_e2e.py` |
 | I4 closed restaurants | add, preview **and** place (re-read at place time) | `test_closed_restaurant_blocks_add_preview_and_place` |
 | I5 per-user isolation | every query scoped by `user["id"]`; "not found" ≡ "not yours" | `test_users_are_isolated…` |
-| I6 > ₹2,000 or over budget | `preview` flags it, `place_order` needs `acknowledge_high_value`; Genie's runtime sets it only after a second yes | `test_over_2000…`, `test_agent.py` |
+| I6 second yes: > ₹2,000, over budget, or an allergy we cannot verify | two separate steps: the first `place_order` is always refused and recorded (`confirmations.extra_asked_at`); `acknowledge_high_value` counts only in a later request | `test_flag_on_the_first_call…`, `test_simultaneous_flagged_calls…`, `test_agent.py`, MCP e2e |
 | I7 injected text | sanitised at seed (layer 1), structured outputs, prompt rule, and server rules ignore text entirely | `test_sanitize.py`, MCP e2e injection test |
 | I8 idempotent place, cancel rules | UNIQUE confirmation_id + row lock; `lifecycle.can_cancel` | concurrency + cancel tests |
 | I10 delivery area: restaurant ≤ 25 km from the user's address | add, preview **and** place (`service._check_delivery_area`); `view_cart` flags it | I10 tests in `test_guardrails.py`, MCP e2e |
@@ -62,7 +64,8 @@ whatever client, or however fooled an LLM, is on the other side.
 
 ### Genie-only gates (`agent.py`), on top of the server's
 G1 `place_order` only if a preview was shown in an **earlier** request, the user's last message is a strict "yes", and
-the confirmation id is the pending one (the LLM's value is ignored). A plain yes bypasses the LLM entirely. G2 the
+the confirmation id is the pending one (the LLM's value is ignored). "Clear yes" is a fixed list of phrases, and our last
+message must have ended with the order question; anything else is asked again. A clear yes bypasses the LLM entirely. G2 the
 high-value flag is hidden from the model and set by code. G3 a preview is always made and rendered from server numbers.
 G4 the user's stated spending limit is enforced by code. G5 clients can only send user/assistant text (no forged
 system/tool messages).
@@ -78,8 +81,8 @@ exactly **one** question only when the request cannot be searched at all ("somet
   conversation state lives in the client plus the DB (cart, pending confirmation, audit log).
 - **Raw MCP clients can still be fooled on soft rules.** The server cannot know a user's spoken limit or whether the
   user really said yes; it enforces what it can know (profile, cart hash, expiry, single use, extra-confirmation flag).
-  A client LLM that passes `acknowledge_high_value=true` without asking the user defeats the ₹2,000 re-ask. Genie
-  closes this by code; arbitrary clients cannot be closed.
+  For orders needing a second yes the server forces two separate requests, but a client LLM can still send the second one
+  without asking anybody. Genie closes this by code; for other clients no server can prove that a human spoke.
 - **`is_open` flag over opening hours:** the dataset README says only `is_open: false` blocks orders; enforcing clock
   hours would close 108 restaurants at 3 AM IST. Hours are informational.
 - **Location is the city centre** (the token endpoint only receives a city). ETA = max prep + haversine / 20 km/h.
