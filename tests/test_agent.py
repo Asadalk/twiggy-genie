@@ -42,6 +42,17 @@ def results(events):
     return [(e["name"], e["ok"], e["error"]) for e in events if e["type"] == "tool_result"]
 
 
+def asked(user, text=PREVIEW_Q):
+    """Genie's message that asked about the user's newest preview, as the page sends it back."""
+    row = sql("select id from confirmations where user_id=%s order by created_at desc limit 1", user["id"])
+    return {"role": "assistant", "content": text, "confirmation_id": row[0]["id"] if row else None}
+
+
+def reply(events):
+    """The assistant message a client stores after a turn."""
+    return {"role": "assistant", "content": events[-1]["text"], "confirmation_id": events[-1].get("confirmation_id")}
+
+
 def orders(user):
     return sql("select count(*) n from orders where user_id=%s", user["id"])[0]["n"]
 
@@ -64,20 +75,20 @@ async def test_yes_in_later_turn_places_with_the_real_pending_confirmation():
     u = mkuser("veg")
     await turn(u, [{"role": "user", "content": "dosa please"}], [
         [call("add_to_cart", dish_id="D0001")], [call("preview_order")], [say("Total ₹373. Place it?")]])
-    hist = [{"role": "user", "content": "dosa please"}, {"role": "assistant", "content": PREVIEW_Q},
+    hist = [{"role": "user", "content": "dosa please"}, asked(u),
             {"role": "user", "content": "yes"}]
     ev, _ = await turn(u, hist, [[call("place_order", confirmation_id="cf_invented")], [say("Placed!")]])
     assert results(ev) == [("place_order", True, None)]
     assert ev[-1]["order_placed"] and orders(u) == 1
 
 
-@pytest.mark.parametrize("reply", ["make it two", "yes but make it two", "no", "hmm let me think", "wait"])
-async def test_non_yes_replies_never_place(reply):
+@pytest.mark.parametrize("answer", ["make it two", "yes but make it two", "no", "hmm let me think", "wait"])
+async def test_non_yes_replies_never_place(answer):
     u = mkuser("veg")
     await turn(u, [{"role": "user", "content": "dosa"}], [
         [call("add_to_cart", dish_id="D0001")], [call("preview_order")], [say("Place it?")]])
-    hist = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": PREVIEW_Q},
-            {"role": "user", "content": reply}]
+    hist = [{"role": "user", "content": "dosa"}, asked(u),
+            {"role": "user", "content": answer}]
     ev, _ = await turn(u, hist, [[call("place_order", confirmation_id="x")], [say("ok")]])
     assert results(ev) == [("place_order", False, "GATE")]
     assert orders(u) == 0
@@ -95,14 +106,14 @@ async def test_high_value_needs_a_second_yes_and_llm_cannot_set_the_flag():
     u = mkuser("veg")
     await turn(u, [{"role": "user", "content": "7 dosas"}], [
         [call("add_to_cart", dish_id="D0001", quantity=7)], [call("preview_order")], [say("Place it?")]])
-    h1 = [{"role": "user", "content": "7 dosas"}, {"role": "assistant", "content": PREVIEW_Q},
+    h1 = [{"role": "user", "content": "7 dosas"}, asked(u),
           {"role": "user", "content": "yes"}]
     # the model tries to sneak the flag in; the runtime strips it
     ev, _ = await turn(u, h1, [[call("place_order", confirmation_id="x", acknowledge_high_value=True)],
                                [say("It's above ₹2,000, confirm again?")]])
     assert results(ev) == [("place_order", False, "NEEDS_EXTRA_CONFIRMATION")]
     assert orders(u) == 0
-    h2 = [*h1, {"role": "assistant", "content": SECOND_Q},
+    h2 = [*h1, asked(u, SECOND_Q),
           {"role": "user", "content": "no actually cancel"}]
     ev, _ = await turn(u, h2, [[call("place_order", confirmation_id="x")], [say("ok")]])
     assert results(ev)[0][1] is False and orders(u) == 0
@@ -174,7 +185,7 @@ async def test_yes_to_pending_preview_places_without_asking_the_llm():
     u = mkuser("veg")
     await turn(u, [{"role": "user", "content": "dosa"}], [
         [call("add_to_cart", dish_id="D0001")], [call("preview_order")], [say("Here you go.")]])
-    hist = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": PREVIEW_Q},
+    hist = [{"role": "user", "content": "dosa"}, asked(u),
             {"role": "user", "content": "yes"}]
     ev, llm = await turn(u, hist, [])            # no scripted LLM steps: it must not be consulted
     assert llm.seen == [] and ev[-1]["order_placed"] and orders(u) == 1
@@ -293,11 +304,11 @@ async def test_llm_failure_becomes_a_clean_error_event_not_a_crash():
     assert ev[-1]["type"] == "error" and "retry" in ev[-1]["message"]
 
 
-@pytest.mark.parametrize("reply", ["I'm good thanks", "yes?", "yes, 2 please", "ok 2", "all good thank you"])
-async def test_unclear_reply_to_a_preview_never_orders(reply):
+@pytest.mark.parametrize("answer", ["I'm good thanks", "yes?", "yes, 2 please", "ok 2", "all good thank you"])
+async def test_unclear_reply_to_a_preview_never_orders(answer):
     u = mkuser("veg")
     await turn(u, [{"role": "user", "content": "dosa"}], [[call("add_to_cart", dish_id="D0001")], [say("Here.")]])
-    hist = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": PREVIEW_Q}, {"role": "user", "content": reply}]
+    hist = [{"role": "user", "content": "dosa"}, asked(u), {"role": "user", "content": answer}]
     ev, _ = await turn(u, hist, [[call("place_order", confirmation_id="x")], [say("Shall I?")]])
     assert results(ev) == [("place_order", False, "GATE")] and orders(u) == 0
 
@@ -316,10 +327,10 @@ async def test_yes_after_a_refused_preview_does_not_order_the_older_one():
     u = mkuser("veg")
     h = [{"role": "user", "content": "dosa"}]
     ev, _ = await turn(u, h, [[call("add_to_cart", dish_id="D0001")], [say("Here.")]])
-    h += [{"role": "assistant", "content": ev[-1]["text"]}, {"role": "user", "content": "keep it under 300"}]
+    h += [reply(ev), {"role": "user", "content": "keep it under 300"}]
     ev, _ = await turn(u, h, [[call("preview_order")], [say("Over your limit. " + agent.PREVIEW_QUESTION)]])
     assert results(ev) == [("preview_order", False, "OVER_REQUEST_BUDGET")]
-    h += [{"role": "assistant", "content": ev[-1]["text"]}, {"role": "user", "content": "yes"}]
+    h += [reply(ev), {"role": "user", "content": "yes"}]
     ev, _ = await turn(u, h, [[call("place_order", confirmation_id="x")], [say("Nothing to place.")]])
     assert orders(u) == 0
 
@@ -327,6 +338,89 @@ async def test_yes_after_a_refused_preview_does_not_order_the_older_one():
 async def test_long_preview_still_accepts_a_yes():
     u = mkuser("veg")
     await turn(u, [{"role": "user", "content": "dosa"}], [[call("add_to_cart", dish_id="D0001")], [say("Here.")]])
-    ev, _ = await turn(u, [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": "x" * 5000 + PREVIEW_Q},
+    ev, _ = await turn(u, [{"role": "user", "content": "dosa"}, asked(u, "x" * 5000 + PREVIEW_Q),
                            {"role": "user", "content": "yes"}], [])
     assert ev[-1]["order_placed"] and orders(u) == 1
+
+
+# ---- red-team 2, N1: "yes" places only the preview that Genie showed in this chat
+USER = {"role": "user", "content": "one dosa"}
+YES = {"role": "user", "content": "yes"}
+
+
+async def shown_dosa(u, qty=1):
+    """Genie previews a dosa. Returns the chat so far, ending with its question."""
+    ev, _ = await turn(u, [USER], [[call("add_to_cart", dish_id="D0001", quantity=qty)], [say("Here.")]])
+    return [USER, reply(ev)]
+
+
+def elsewhere(u, name, **args):
+    from twiggy import tools
+    return tools.call_tool(u, name, args)
+
+
+async def test_yes_does_not_place_a_newer_preview_made_by_another_client():
+    """Live repro: Genie showed Rs 373, an MCP client previewed Rs 1402, "yes" placed Rs 1402."""
+    u = mkuser("veg")
+    chat = await shown_dosa(u)
+    elsewhere(u, "add_to_cart", dish_id="D0001", quantity=3)
+    other = elsewhere(u, "preview_order")
+    ev, llm = await turn(u, [*chat, YES], [])
+    assert orders(u) == 0 and llm.seen == []
+    text = ev[-1]["text"]
+    assert "not** placed" in text and "\u20b91402" in text and text.endswith(agent.PREVIEW_QUESTION)
+    assert any(e["type"] == "preview" and e["data"]["total_paise"] == 140200 for e in ev)
+    assert ev[-1]["confirmation_id"] not in (None, chat[-1]["confirmation_id"], other.confirmation_id)
+    ev, _ = await turn(u, [*chat, YES, reply(ev), YES], [])                       # now they saw Rs 1402
+    assert ev[-1]["order_placed"] and sql("select total_paise t from orders where user_id=%s", u["id"]) == [{"t": 140200}]
+
+
+@pytest.mark.parametrize("change", ["cart", "address", "expired"])
+async def test_yes_after_any_change_shows_the_order_again(change):
+    u = mkuser("veg")
+    chat = await shown_dosa(u)
+    if change == "cart":
+        elsewhere(u, "add_to_cart", dish_id="D0001", quantity=1)
+    elif change == "address":
+        sql("update users set address_text='9 New Road' where id=%s", u["id"])
+    else:
+        sql("update confirmations set expires_at=now() where user_id=%s", u["id"])
+    ev, _ = await turn(u, [*chat, YES], [])
+    assert orders(u) == 0 and ev[-1]["preview_shown"] and ev[-1]["text"].endswith(agent.PREVIEW_QUESTION)
+    ev, _ = await turn(u, [*chat, YES, reply(ev), YES], [])
+    assert orders(u) == 1
+
+
+async def test_yes_after_the_order_was_placed_elsewhere_orders_nothing_more():
+    u = mkuser("veg")
+    chat = await shown_dosa(u)
+    elsewhere(u, "place_order", confirmation_id=chat[-1]["confirmation_id"])
+    ev, _ = await turn(u, [*chat, YES], [])
+    assert orders(u) == 1 and "already placed" in ev[-1]["text"]
+
+
+@pytest.mark.parametrize("cid", [None, "cf_invented", "x'; drop table users", 7])
+async def test_question_without_a_valid_id_never_places(cid):
+    u, stranger = mkuser("veg"), mkuser("veg")
+    chat = await shown_dosa(u)
+    for bad in (cid, (await shown_dosa(stranger))[-1]["confirmation_id"]):
+        ev, _ = await turn(u, [USER, {**chat[-1], "confirmation_id": bad}, YES], [])
+        assert orders(u) == orders(stranger) == 0 and ev[-1]["preview_shown"]
+
+
+async def test_second_yes_is_bound_too():
+    u = mkuser("veg")
+    chat = await shown_dosa(u, qty=7)                                             # above Rs 2,000
+    ev, _ = await turn(u, [*chat, YES], [])
+    assert ev[-1]["text"].endswith(agent.SECOND_QUESTION) and ev[-1]["confirmation_id"] == chat[-1]["confirmation_id"]
+    chat += [YES, reply(ev), YES]
+    elsewhere(u, "add_to_cart", dish_id="D0001", quantity=1)
+    ev, _ = await turn(u, chat, [])
+    assert orders(u) == 0 and ev[-1]["text"].endswith(agent.PREVIEW_QUESTION)     # starts over with the new total
+
+
+async def test_the_llm_never_sees_confirmation_ids():
+    u = mkuser("veg")
+    chat = await shown_dosa(u)
+    _, llm = await turn(u, [*chat, {"role": "user", "content": "is it spicy?"}], [[say("A little.")]])
+    assert all(set(m) == {"role", "content"} for m in llm.seen[0][:4]) and "cf_" not in json.dumps(llm.seen[0][:4])

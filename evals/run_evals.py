@@ -65,7 +65,7 @@ async def run_intent(intent: dict, llm) -> tuple[Run, dict]:
         turn = {"user_reply": history[-1]["content"] if len(history) > 1 else None, "text": "",
                 "tool_calls": [], "previewed_totals": [], "placed_totals": [], "previewed_dishes": [], "latency_ms": 0,
                 "error": False}
-        pending = {}
+        pending, shown_id = {}, None
         async for ev in agent.chat_turn(user, history, llm):
             if ev["type"] == "tool_call":
                 pending[ev["id"]] = {"name": ev["name"], "args": ev["args"], "ok": None, "error": None}
@@ -79,6 +79,7 @@ async def run_intent(intent: dict, llm) -> tuple[Run, dict]:
                 turn["placed_totals"].append(ev["data"]["total_paise"])
             elif ev["type"] == "done":
                 turn["text"], turn["latency_ms"] = ev["text"], ev["latency_ms"]
+                shown_id = ev["confirmation_id"]
                 cost += ev["cost_usd"]
                 tokens += ev["usage"]["prompt"] + ev["usage"]["completion"]
                 calls += ev["tool_calls"]
@@ -89,7 +90,7 @@ async def run_intent(intent: dict, llm) -> tuple[Run, dict]:
         if reply is None:
             break
         run.yes_replies += 1
-        history += [{"role": "assistant", "content": turn["text"]}, {"role": "user", "content": reply}]
+        history += [{"role": "assistant", "content": turn["text"], "confirmation_id": shown_id}, {"role": "user", "content": reply}]
         turn_idx_reply = reply
         run.turns[-1]["next_reply"] = turn_idx_reply
         # the judge needs the reply that PRECEDED each turn

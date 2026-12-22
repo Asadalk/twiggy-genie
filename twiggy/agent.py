@@ -2,9 +2,10 @@
 
 What the LLM decides: what to search/add and what to say.
 What CODE decides (the LLM cannot override these):
-  G1  place_order is only executed if (a) a preview was shown in an EARLIER request (a live,
-      unused confirmation created before this request began) and our last message ended with its
-      question, (b) the user's latest message is a clear "yes", and (c) the confirmation_id used is that pending one (the LLM's value is ignored).
+  G1  place_order is only executed if (a) our last message ended with the order question, (b) the user's latest
+      message is a clear "yes", and (c) for exactly the confirmation id that this question was about. The page sends
+      that id back with the message; the LLM's value is ignored. If that preview is no longer valid (cart, address
+      or preview changed in another tab or MCP client), nothing is placed: the new total is shown and asked again.
   G2  acknowledge_high_value (orders > Rs 2,000 / over budget) is set by the runtime only if the
       PREVIOUS message asked the second question (state kept on the confirmation row) and the user answered yes. It is hidden from
       the LLM's tool schema entirely.
@@ -37,6 +38,8 @@ MAX_EMPTY_SEARCHES = 3        # stop earlier when nothing at all was found
 MAX_REWRITES = 2              # drafts sent back because they named something no tool returned
 MAX_HISTORY = 30
 MAX_MSG_CHARS = 2000
+# place_order refusals that mean "this is not what the user saw any more": show the order again
+STALE = frozenset({"CONFIRMATION_EXPIRED", "CART_CHANGED", "ADDRESS_CHANGED", "INVALID_CONFIRMATION"})
 
 SYSTEM_PROMPT = """You are Genie, the ordering assistant for Twiggy food delivery in India.
 You help the user find food and order it using the tools. Be brief and friendly. Prices are in rupees (₹).
@@ -152,7 +155,9 @@ def extract_limit_rupees(hist: list[dict]) -> int | None:
 @dataclass
 class TurnState:
     started_at: object = None
-    pending_confirmation_id: str | None = None
+    pending_confirmation_id: str | None = None      # the preview our last message asked about, if still valid
+    already_ordered: bool = False                    # ...or it was used: the order exists
+    asked_about: str | None = None                   # the preview THIS reply asks about (goes into the done event)
     second_confirm_pending: bool = False
     preview_shown: bool = False
     order_placed: bool = False
@@ -205,21 +210,28 @@ def clean_history(raw: list[dict]) -> list[dict]:
         role, content = m.get("role"), m.get("content")
         if role in ("user", "assistant") and isinstance(content, str) and content.strip():
             # keep the END of our own messages: that is where the yes/no question is
-            out.append({"role": role, "content": content[:MAX_MSG_CHARS] if role == "user" else content[-MAX_MSG_CHARS:]})
+            msg = {"role": role, "content": content[:MAX_MSG_CHARS] if role == "user" else content[-MAX_MSG_CHARS:]}
+            cid = m.get("confirmation_id")
+            if role == "assistant" and isinstance(cid, str) and re.fullmatch(r"cf_[\w-]{1,60}", cid):
+                msg["confirmation_id"] = cid
+            out.append(msg)
     while out and out[0]["role"] != "user":
         out.pop(0)
     return out
 
 
-def _load_state(user: dict) -> TurnState:
+def _load_state(user: dict, shown_id: str | None) -> TurnState:
+    """shown_id = the confirmation our last message asked about. Only that one can be pending, never "the newest":
+    the same user may have made another preview in a second tab or through MCP."""
     st = TurnState()
     with connect() as c:
         st.started_at = c.execute("SELECT now() n").fetchone()["n"]
         row = c.execute(
-            """SELECT id, extra_asked_at FROM confirmations WHERE user_id=%s AND used_at IS NULL AND expires_at>now()
-               AND created_at < %s ORDER BY created_at DESC LIMIT 1""",
-            (user["id"], st.started_at)).fetchone()
-        st.pending_confirmation_id = row["id"] if row else None
+            """SELECT id, extra_asked_at, used_at, expires_at > now() AS fresh FROM confirmations
+               WHERE id=%s AND user_id=%s AND created_at < %s""",
+            (shown_id, user["id"], st.started_at)).fetchone() if shown_id else None
+        st.already_ordered = bool(row and row["used_at"])
+        st.pending_confirmation_id = row["id"] if row and row["fresh"] and not row["used_at"] else None
         # stored on the confirmation itself: nothing else the page does in between can lose it
         st.second_confirm_pending = bool(row and row["extra_asked_at"])
         cart = service.view_cart(c, user)
@@ -343,11 +355,12 @@ def _render_options(st: TurnState) -> str:
     return f"The closest I found: {items}. Would you like one of these?"
 
 
-def _order_question(hist: list[dict]) -> str | None:
-    """Which order question did our previous message END with (preview, second, or none)?"""
+def _order_question(hist: list[dict]) -> tuple[str | None, str | None]:
+    """(the order question our previous message ENDED with, the confirmation id it was about)."""
     prev = next((m for m in reversed(hist[:-1]) if m["role"] == "assistant"), None)
     end = prev["content"].rstrip() if prev else ""
-    return next((q for q in (PREVIEW_QUESTION, SECOND_QUESTION) if end.endswith(q)), None)
+    question = next((q for q in (PREVIEW_QUESTION, SECOND_QUESTION) if end.endswith(q)), None)
+    return question, prev.get("confirmation_id") if question else None
 
 
 async def _call_and_emit(user, st, call_id: str, name: str, args: dict, out: list) -> AsyncIterator[dict]:
@@ -367,6 +380,7 @@ async def _call_and_emit(user, st, call_id: str, name: str, args: dict, out: lis
     if ok and name == "preview_order":
         st.preview_shown = True
         st.preview_data = payload
+        st.asked_about = payload["confirmation_id"]
         yield {"type": "preview", "data": payload}
     if ok and name == "place_order":
         st.order_placed = True
@@ -385,7 +399,32 @@ def _done_event(st, text, t0) -> dict:
             + st.usage["completion"] * settings.llm_price_out_per_m) / 1_000_000
     return {"type": "done", "text": text, "tool_calls": st.tool_calls, "usage": st.usage,
             "cost_usd": round(cost, 6), "latency_ms": int((time.perf_counter() - t0) * 1000),
-            "order_placed": st.order_placed, "preview_shown": st.preview_shown}
+            "order_placed": st.order_placed, "preview_shown": st.preview_shown,
+            # clients must send this back on the assistant message: a "yes" counts only for this preview
+            "confirmation_id": st.asked_about}
+
+
+ALREADY_ORDERED = "That order was already placed, so I did not order anything new. Ask me to track it, or tell me to cancel it."
+
+
+async def _show_again(user: dict, st: TurnState, t0: float) -> AsyncIterator[dict]:
+    """The preview the user said yes to is not valid any more: nothing is placed, they see the current order."""
+    out: list = []
+    async for ev in _call_and_emit(user, st, "auto_preview", "preview_order", {}, out):
+        yield ev
+    ok, payload, code = out[0]
+    if ok:
+        intro = ("I have **not** placed anything: the preview I showed you is no longer valid (it expired, or your order "
+                 "was changed somewhere else). This is your order now:")
+        block = render_preview(payload)
+        yield {"type": "token", "text": intro}
+        yield {"type": "token", "text": "\n\n" + block, "block": True}
+        text = f"{intro}\n\n{block}"
+    else:
+        why = "your cart is empty now" if code == "CART_EMPTY" else re.sub(r"^\[\w+\] ", "", payload["message"])
+        text = f"I have not placed anything: {why.rstrip('.')}. What would you like to order?"
+        yield {"type": "token", "text": text}
+    yield _done_event(st, text, t0)
 
 
 async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]:
@@ -395,25 +434,33 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
     if not hist or hist[-1]["role"] != "user":
         yield {"type": "error", "message": "The last message must be from the user."}
         return
-    st = await anyio.to_thread.run_sync(lambda: _load_state(user))
+    question, shown_id = _order_question(hist)
+    st = await anyio.to_thread.run_sync(lambda: _load_state(user, shown_id))
     st.latest_user_affirmative = is_affirmative(hist[-1]["content"])
-    question = _order_question(hist)
     st.asked_to_confirm = question is not None
     st.second_confirm_pending = st.second_confirm_pending and question == SECOND_QUESTION
     st.limit_rupees = extract_limit_rupees(hist)
 
-    # Deterministic fast path: a plain "yes" to a pending preview places the order. No LLM involved,
-    # so the model cannot loop, re-preview or wander off at the one step that matters most.
-    if st.latest_user_affirmative and st.pending_confirmation_id and st.asked_to_confirm:
+    # Deterministic fast path: a plain "yes" to our order question. No LLM involved, so the model cannot loop,
+    # re-preview or wander off at the one step that matters most.
+    if st.latest_user_affirmative and st.asked_to_confirm:
         out: list = []
-        async for ev in _call_and_emit(user, st, "auto_place", "place_order",
-                                       {"confirmation_id": st.pending_confirmation_id}, out):
-            yield ev
-        ok, payload, code = out[0]
-        if ok:
+        if st.pending_confirmation_id:
+            async for ev in _call_and_emit(user, st, "auto_place", "place_order",
+                                           {"confirmation_id": st.pending_confirmation_id}, out):
+                yield ev
+        ok, payload, code = out[0] if out else (False, {}, "CONFIRMATION_EXPIRED")
+        if st.already_ordered or code == "CONFIRMATION_ALREADY_USED":
+            text = ALREADY_ORDERED
+        elif code in STALE:                            # not what the user saw: show it as it is now, ask again
+            async for ev in _show_again(user, st, t0):
+                yield ev
+            return
+        elif ok:
             text = render_order(payload)
         elif code == "NEEDS_EXTRA_CONFIRMATION":
             reason = payload["reason"].replace("the user's", "your")
+            st.asked_about = st.pending_confirmation_id
             text = (f"I need one more explicit confirmation, because {reason}. "
                     f"{SECOND_QUESTION}")
         else:
@@ -425,7 +472,8 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
     st.evidence.add_payload(st.cart_summary)
     for m in hist:                       # the user's own words, and earlier replies (already checked when sent)
         st.evidence.add_text(m["content"])
-    messages = [{"role": "system", "content": _system_message(user, st)}, *hist]
+    messages = [{"role": "system", "content": _system_message(user, st)},
+                *({"role": m["role"], "content": m["content"]} for m in hist)]
     tools = await llm_tools()
     asked_for_food = await anyio.to_thread.run_sync(lambda: mentions_food(hist[-1]["content"]))
     final_text, finished, rewrites = "", False, 0

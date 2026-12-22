@@ -35,7 +35,8 @@ with sync_playwright() as p:
         mcp(tok, "add_to_cart", {"dish_id": "D0001"})
         pv = mcp(tok, "preview_order", {})
         page.evaluate("""(pv) => { state.history = [{role:'user',content:'dosa'},
-            {role:'assistant',content:'Your order. Shall I place this order? (yes / no)'}]; saveHistory(); previewCard(pv); }""", pv)
+            {role:'assistant',confirmation_id:pv.confirmation_id,
+             content:'Your order. Shall I place this order? (yes / no)'}]; saveHistory(); previewCard(pv); }""", pv)
     page.click(".card .ok")                                      # first yes
     page.wait_for_function("!state.busy && document.querySelector('#messages').innerText.includes('really want me')", timeout=30000)
     page.wait_for_timeout(1500)                                  # the page refreshes cart + order panels here

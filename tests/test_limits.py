@@ -86,7 +86,7 @@ async def test_a_pending_order_can_still_be_confirmed_when_the_cap_is_reached(mo
     u = mkuser("veg")
     tools.call_tool(u, "add_to_cart", {"dish_id": "D0001"})
     pv = tools.call_tool(u, "preview_order", {}).model_dump(mode="json")
-    hist = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": agent.render_preview(pv)},
+    hist = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": agent.render_preview(pv), "confirmation_id": pv["confirmation_id"]},
             {"role": "user", "content": "yes"}]
     ev = [e async for e in agent.chat_turn(u, hist, limits.MeteredLLM(Scripted(), "x"))]
     assert ev[-1]["order_placed"]

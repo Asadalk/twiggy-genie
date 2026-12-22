@@ -247,7 +247,8 @@ def test_second_yes_survives_the_web_page_refreshing_its_panels(base_url, qty, b
         u = auth.user_for_token(c, tok)
     tools.call_tool(u, "add_to_cart", {"dish_id": "D0001", "quantity": qty})
     preview = tools.call_tool(u, "preview_order", {}).model_dump(mode="json")
-    msgs = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": render_preview(preview)}]
+    msgs = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": render_preview(preview),
+                                                     "confirmation_id": preview["confirmation_id"]}]
 
     def refresh_panels():
         assert httpx.get(f"{base_url}/api/cart", headers=h).status_code == 200
@@ -255,7 +256,7 @@ def test_second_yes_survives_the_web_page_refreshing_its_panels(base_url, qty, b
 
     first = chat_events(base_url, tok, [*msgs, {"role": "user", "content": "yes"}])[-1]
     assert not first["order_placed"] and refresh_panels() == 404              # asked again, nothing ordered
-    msgs += [{"role": "user", "content": "yes"}, {"role": "assistant", "content": first["text"]},
+    msgs += [{"role": "user", "content": "yes"}, {"role": "assistant", "content": first["text"], "confirmation_id": first["confirmation_id"]},
              {"role": "user", "content": "yes"}]
     assert chat_events(base_url, tok, msgs)[-1]["order_placed"] and refresh_panels() == 200
 

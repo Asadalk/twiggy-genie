@@ -136,7 +136,7 @@ async function send(text) {
   state.busy = true; $("#send").disabled = true; $("#suggest").classList.add("hidden");
   staleCards(); user(text); state.history.push({ role: "user", content: text });
   $("#input").value = ""; $("#input").placeholder = "Tell Genie what you feel like eating…";
-  let cur = null, trace = null, final = "";
+  let cur = null, trace = null, final = "", cid = null;
   const thinking = document.createElement("div"); thinking.className = "msg bot"; thinking.innerHTML = '<span class="dots"><span></span><span></span><span></span></span>'; box().append(thinking); scroll();
   const ensureBot = () => { if (!cur) { thinking.remove(); cur = bot(""); cur.textContent = ""; } return cur; };
   try {
@@ -167,12 +167,13 @@ async function send(text) {
           case "preview": thinking.remove(); previewCard(ev.data); break;
           case "order": refreshOrder(); break;
           case "error": thinking.remove(); bot("Sorry: " + ev.message, "err"); break;
-          case "done": final = ev.text; break;
+          case "done": final = ev.text; cid = ev.confirmation_id; break;
         }
       }
     }
     thinking.remove();
-    if (final) state.history.push({ role: "assistant", content: final });
+    // the id goes back with the next message: "yes" places exactly the preview shown here, never a newer one
+    if (final) state.history.push({ role: "assistant", content: final, confirmation_id: cid });
     else if (cur) state.history.push({ role: "assistant", content: cur.dataset.raw || "" });
     saveHistory();
   } catch (e) { thinking.remove(); bot("Sorry: " + e.message, "err"); state.history.pop(); }
