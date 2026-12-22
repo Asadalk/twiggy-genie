@@ -120,6 +120,15 @@ def is_affirmative(text: str) -> bool:
     return bool(_CLEAR_YES_RX.fullmatch(" ".join(re.findall(r"[a-z]+", t))))
 
 
+def is_unclear(text: str) -> bool:
+    """A yes with a sign that contradicts it ("yes" + thumbs down, "yes?"), or only signs: no change to apply, no clear yes."""
+    t = text.lower().replace("'", "").replace("\u2019", "")
+    if is_affirmative(text) or any(ch.isdigit() or (ch.isalpha() and not ch.isascii()) for ch in t):
+        return False
+    words = " ".join(re.findall(r"[a-z]+", t))
+    return not words or bool(_CLEAR_YES_RX.fullmatch(words))
+
+
 _NO_RX = re.compile(r"(?:(?:no|nope|nah|not|never ?mind|stop|cancel|forget it|leave it|nahi|nahin|mat karo|rehne do"
                     r"|(?:cancel|stop|drop) (?:it|that|this|(?:the|this|that) (?:order|preview))"
                     r"|(?:i )?(?:dont|do not) (?:place|order|confirm|do|want)(?: (?:it|that|this|(?:the|this|that) order))?) ?){1,3}")
@@ -427,10 +436,13 @@ def cancel_pending(user: dict, history: list[dict]) -> bool:
                          "expires_at>now() AND (%s OR id=ANY(%s))", (user["id"], everything, ids)).rowcount > 0
 
 
-def render_cancelled(st: TurnState) -> str:
+def render_cancelled(st: TurnState, unclear: bool = False) -> str:
     c = st.cart_summary
     n = sum(ln["quantity"] for ln in c["lines"])
     cart = f" Your cart still has {n} item{'s' if n != 1 else ''} ({c['total']} with delivery)." if n else ""
+    if unclear:
+        return (f"I'm not sure that was a yes, so **nothing was ordered**.{cart} "
+                "Should I show you the order again, or would you like to change something?")
     return f"Okay, I have not placed that order.{cart} What would you like instead?"
 
 
@@ -502,8 +514,9 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         yield _done_event(st, text, t0)
         return
 
-    if is_negative(hist[-1]["content"]) and (cancelled or question):
-        text = ALREADY_ORDERED if st.already_ordered else render_cancelled(st)
+    unclear = is_unclear(hist[-1]["content"])
+    if (unclear or is_negative(hist[-1]["content"])) and (cancelled or question):
+        text = ALREADY_ORDERED if st.already_ordered else render_cancelled(st, unclear)
         yield {"type": "token", "text": text}
         yield _done_event(st, text, t0)
         return

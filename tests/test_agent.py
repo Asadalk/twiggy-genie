@@ -620,3 +620,16 @@ async def test_mixed_reply_cancels_the_preview_and_orders_nothing(text):
     chat = await shown_dosa(u)
     await turn_with_dead_llm(u, [*chat, {"role": "user", "content": text}])
     assert orders(u) == live(u) == 0
+
+
+@pytest.mark.parametrize("text", ["yes \U0001F44E", "ok \u274c", "yes?", "\U0001F44E", "\U0001F44D", "yes :("])
+async def test_unclear_yes_is_told_that_nothing_was_ordered(text):
+    u = mkuser("veg")
+    ev = await turn_with_dead_llm(u, [*await shown_dosa(u), {"role": "user", "content": text}])      # no AI needed
+    assert "nothing was ordered" in ev[-1]["text"] and "1 item" in ev[-1]["text"]
+    assert orders(u) == live(u) == 0
+
+
+@pytest.mark.parametrize("text", ["yes", "yes, 2 please", "no", "make it two", "yes \u0928\u0939\u0940\u0902", "yes but no onions"])
+def test_changes_and_clear_answers_are_not_unclear(text):
+    assert not agent.is_unclear(text)
