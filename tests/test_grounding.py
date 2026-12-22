@@ -112,3 +112,12 @@ async def test_search_limit_when_things_were_found_offers_the_real_ones():
     events, _ = await turn(u, [{"role": "user", "content": "dosa"}], [[call("search_restaurants", dish_query="dosa")]] * 12)
     assert len([r for r in results(events) if r[1]]) == agent.MAX_SEARCHES
     assert "closest I found" in events[-1]["text"] and "Dosa" in events[-1]["text"]
+
+
+@pytest.mark.parametrize("dish,expected", [("dosa", "closest I found"), ("sushi", "couldn't find")])
+async def test_empty_replies_after_a_search_still_give_the_user_an_answer(dish, expected):
+    """Eval run13, intent 10: the model searched, then said nothing, and the user got "I couldn't finish that"."""
+    events, llm = await turn(mkuser("veg"), [{"role": "user", "content": f"{dish} please"}],
+                             [[call("search_restaurants", dish_query=dish)], [say("")], [say("")], [say("")]])
+    assert len(llm.seen) == 2 + agent.MAX_REWRITES and expected in events[-1]["text"]
+    assert events[-1]["text"] == shown_text(events)

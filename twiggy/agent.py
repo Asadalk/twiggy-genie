@@ -451,18 +451,21 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
             yield {"type": "token", "text": ready}
         if not calls:
             unsearched = asked_for_food and not st.tool_calls and not rewrites
-            if (gate.bad or unsearched) and rewrites < MAX_REWRITES and not st.preview_shown:
+            settled = st.preview_shown or st.cart_mutated or st.order_placed      # code adds the preview or order text
+            empty = not text.strip() and not settled
+            if (gate.bad or unsearched or empty) and rewrites < MAX_REWRITES and not st.preview_shown:
                 rewrites += 1
                 if shown:
                     yield {"type": "retract"}            # the page removes the unfinished reply
                 why = (f"it named {', '.join(gate.bad)}, which no tool returned. Name only dishes and restaurants from tool "
                        "results; to offer an alternative, search for it first" if gate.bad else
+                       "it was empty. Answer from the tool results" if empty else
                        "you answered about food without searching. Search first, then answer from the results")
                 messages += [{"role": "assistant", "content": text},
                              {"role": "system", "content": f"Your reply was NOT shown to the user, because {why}."}]
                 continue
             final_text, finished = gate.kept, True       # bad sentences are left out
-            if gate.bad and not st.preview_shown and not st.cart_mutated:
+            if (gate.bad or (empty and st.searches)) and not settled:
                 extra = _render_options(st) if st.found else render_not_found(user, st)
                 final_text = f"{final_text.strip()} {extra}".strip()
                 yield {"type": "token", "text": extra}
