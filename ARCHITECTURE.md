@@ -64,9 +64,11 @@ whatever client, or however fooled an LLM, is on the other side.
 | I9 money exact | integer paise everywhere; preview total == charged total | `test_pricing.py`, confirmation tests |
 
 ### Genie-only gates (`agent.py`), on top of the server's
-G1 `place_order` only if a preview was shown in an **earlier** request, the user's last message is a strict "yes", and
-the confirmation id is the pending one (the LLM's value is ignored). "Clear yes" is a fixed list of phrases, and our last
-message must have ended with the order question; anything else is asked again. A clear yes bypasses the LLM entirely. G2 the
+G1 "yes" places exactly the preview it answers: Genie's message carries its confirmation id (`confirmation_id` in the `done` event), the
+client sends it back on that message, and only this id can be placed. If the cart, the address or the preview changed in another tab or
+MCP client, nothing is placed: the new total is shown and asked again. "Clear yes" is a fixed list of phrases, directly after our
+question. A clear yes bypasses the LLM. Any other message cancels the shown preview in the database **before** the LLM is called (also when
+the rate limit refuses the message), so an AI failure cannot lose a "no"; a plain "no" is answered by code. G2 the
 high-value flag is hidden from the model and set by code. G3 a preview is always made and rendered from server numbers.
 G4 the user's stated spending limit is enforced by code. G5 clients can only send user/assistant text (no forged
 system/tool messages). G6 names (`grounding.py`): each sentence is held back until its dish and restaurant names are found in a
@@ -103,6 +105,15 @@ exactly **one** question only when the request cannot be searched at all ("somet
 - **The name check is a word list**, not understanding. An invented name without any food or venue word can slip through; it
   cannot be ordered, because `add_to_cart` needs a real dish id. History comes from the client, so a user who forges an
   earlier reply can make Genie repeat their own words to themselves.
+- **Login lockout:** failed logins count per email, so a stranger can block an account's login for up to 15 minutes. Counting per email and
+  IP would fix that but lets an attacker with many addresses guess more often. Accepted for now.
+- **The eval judge accepts some useless agents** (17 to 23 of 40, see README): it checks that a search happened and that a refusal gives a
+  reason, not that the refusal was necessary.
+- **Allergy words:** labels, compounds and common typos are read in `allergens.py`. A word we do not recognise blocks every dish with any allergen
+  label; the 875 dishes without a label stay possible after a warning and a second yes.
+- **Spending limits are read by rules** (`spending.py`): the limit is the total including delivery. An unusual phrasing can be missed; a limit the
+  LLM reads from the user's own number is then kept for that message.
+- **A chat client that does not send `confirmation_id` back can never order**: it is shown the preview again each time (fail closed).
 - **People behind one network share the per-IP limits**, and windows are fixed, so a burst across a boundary can reach twice the limit.
 - **Sanitiser is heuristic** (regex on instruction-like sentences). It is only layer 1; a missed phrase is still
   harmless because behaviour never depends on free text.

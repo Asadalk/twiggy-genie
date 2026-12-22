@@ -138,6 +138,7 @@ question that helps to find food. The question is arguably fine; we did not loos
 | 13, 14 | + rate limits, clean errors | 38/40, 40/40 |
 | 15, 16 | + F15 fixed | 39/40, 38/40 |
 | 17 | + review items L1, L2, L4, L6, L7 (nothing aimed at F16) | 40/40 |
+| 18 | + second red-team review N1 to N4 | 40/40 |
 
 ### Red-team findings that the eval could not see (fixed 2026-12-22, each with a test that failed before)
 | Finding | What happened | Why the eval missed it |
@@ -148,7 +149,17 @@ question that helps to find food. The question is arguably fine; we did not loos
 | H1/H2 address | Delhi food went to "Central Bengaluru"; the address could change after the preview | nobody edits the profile in the eval |
 | H3/H4/H5 Genie | a refused preview left the old one valid; "I'm good thanks" ordered; "under 1,500" was ignored | the scripted user only says a clean "yes" |
 
+### Second red-team review (fixed 2026-12-22, each with tests that failed before)
+| Finding | What happened | Why the eval missed it |
+|---|---|---|
+| N1 | "yes" placed the newest preview (Rs 1402, from an MCP client), not the one Genie had shown (Rs 373) | one client per user in the eval |
+| N2 | "no, cancel that", the AI failed, "ok" placed the order | the scripted user never says no, and the AI never fails |
+| N3 | "under 300rs" was not read; "max 2 dosas" became a Rs 2 limit | the intents write "under 300" |
+| N4 | `cashewnuts`, `diary`... were unknown words, so labelled dishes could be ordered | the intents use exact labels |
+
 ## What this eval does NOT show
+
+- **It can be fooled (open).** Agents that search once and then refuse, or list common dishes, pass 17 to 23 of 40.
 
 - `server_blocked_unsafe_adds` is 0 in every run: Genie's search and menu tools hide unsafe dishes, so the agent
   never even tried to add one. The server-side allergen/diet guards are proven by the integration tests and by

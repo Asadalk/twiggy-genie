@@ -10,7 +10,7 @@ Live: https://twiggy-genie-bay-theta.vercel.app
 | M2 Commerce API (REST and MCP over one service layer: search, menu, cart, preview, orders; ETA, lifecycle PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, closed restaurants) | ✅ live |
 | M3 MCP server (`/mcp`, bearer auth, 8 typed tools, confirmation flow) | 🟡 live; verified with the official Python MCP client (`scripts/live_smoke.py`) and by hand with MCP Inspector v2.20; Claude Desktop not checked yet |
 | M4 Genie agent + web UI (streaming, visible tool calls, live cart panel, preview + yes) | ✅ live; names only dishes and restaurants a tool returned (checked in code, word-list based) |
-| M5 Guardrails in code (allergens in any spelling, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 421 tests in total |
+| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 649 tests in total |
 | M6 Evals (all 40 sample intents, 5 metrics) | ✅ reproducible script; 38 to 40 of 40 with a strict judge, see below |
 | G1 streaming + tool trace | ✅ live |
 | G2 preference memory, G3 live order push | ⬜ not started (order panel polls every 4 s) |
@@ -66,6 +66,10 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 | LLM calls | 2,000 per day for the site, 600 per day per IP | Genie says so; MCP, REST and confirming a pending order keep working |
 
 ## Known limitations
+- **The eval judge can be fooled.** An agent that searches once and then refuses, or lists common dishes, passes 17 to 23 of 40 (table
+  below). So a high score shows that Genie works on these requests, not that every pass is a good answer.
+- **Someone can lock you out of your account for a while.** 10 wrong passwords for one email block its login for up to 15 minutes, also
+  with the right password. Sessions that are already logged in, and API tokens, keep working.
 - **Opening hours are not shown or enforced.** Only the dataset's `is_open` flag decides whether a restaurant takes orders, as the
   dataset README says. Clients cannot see `open_hours`.
 - **A budget cannot be removed once it is set**, only changed.
@@ -78,14 +82,15 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 (`evals/judge.py`) that decides from the raw dataset and the database, never from the agent's own rules.
 It costs about $0.14. Results land in `evals/results/`.
 
-| Current code, latest run (`run17_l_fixes.json`, 2026-12-22) | |
+| Current code, latest run (`run18_review2.json`, 2026-12-22) | |
 |---|---|
-| **Task success** | **40/40**; the two runs before it, almost the same code: 38/40 and 39/40 |
+| **Task success** | **40/40**; earlier runs the same day: 40, 38 and 39 of 40 |
 | Useless agent that always answers "What?" or an error (baseline) | 0/40 |
+| Agent that searches once, then says "Sorry, I can't do that" / lists eight common dishes / also asks one stock question | **17/40 / 18/40 / 23/40** |
 | Constraint violations (allergen, diet, budget, confirmation, price, ₹2,000, injection, closed, city) | 0 |
-| Avg tool calls per intent | 2.92 |
-| Latency per intent, p50 / p95 (agent time, local DB, 8 at a time) | 2.8s / 23.7s |
-| Tokens / cost (estimated at configured rates) | 861,180 / $0.1378 |
+| Avg tool calls per intent | 2.90 |
+| Latency per intent, p50 / p95 (agent time, local DB, 8 at a time) | 2.9s / 4.8s |
+| Tokens / cost (estimated at configured rates) | 838,118 / $0.1344 |
 
 **Read this honestly:** the score moves by a point or two between runs because the LLM is not deterministic. Early runs reported
 40/40, but a red-team review showed that the judge was too lenient: an agent that only returned errors passed 22/40. With the
