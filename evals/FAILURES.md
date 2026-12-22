@@ -155,6 +155,8 @@ question that helps to find food. The question is arguably fine; we did not loos
 | N1 | "yes" placed the newest preview (Rs 1402, from an MCP client), not the one Genie had shown (Rs 373) | one client per user in the eval |
 | N2 | "no, cancel that", the AI failed, "ok" placed the order | the scripted user never says no, and the AI never fails |
 | N3 | "under 300rs" was not read; "max 2 dosas" became a Rs 2 limit | the intents write "under 300" |
+| N5 | a new allergy or budget between the two questions was never mentioned, the second yes still ordered | profiles never change mid-order |
+| N10 | "yes" with a thumbs down, a cross or an Arabic question mark placed the order | the scripted yes is clean |
 | N4 | `cashewnuts`, `diary`... were unknown words, so labelled dishes could be ordered | the intents use exact labels |
 
 ## What this eval does NOT show

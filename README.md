@@ -10,7 +10,7 @@ Live: https://twiggy-genie-bay-theta.vercel.app
 | M2 Commerce API (REST and MCP over one service layer: search, menu, cart, preview, orders; ETA, lifecycle PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, closed restaurants) | ✅ live |
 | M3 MCP server (`/mcp`, bearer auth, 8 typed tools, confirmation flow) | 🟡 live; verified with the official Python MCP client (`scripts/live_smoke.py`) and by hand with MCP Inspector v2.20; Claude Desktop not checked yet |
 | M4 Genie agent + web UI (streaming, visible tool calls, live cart panel, preview + yes) | ✅ live; names only dishes and restaurants a tool returned (checked in code, word-list based) |
-| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 649 tests in total |
+| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 703 tests in total |
 | M6 Evals (all 40 sample intents, 5 metrics) | ✅ reproducible script; 38 to 40 of 40 with a strict judge, see below |
 | G1 streaming + tool trace | ✅ live |
 | G2 preference memory, G3 live order push | ⬜ not started (order panel polls every 4 s) |
@@ -73,6 +73,15 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 - **Opening hours are not shown or enforced.** Only the dataset's `is_open` flag decides whether a restaurant takes orders, as the
   dataset README says. Clients cannot see `open_hours`.
 - **A budget cannot be removed once it is set**, only changed.
+- **Genie may agree that a dish exists because you named it** (N9). Your own words count as known names, and prices or ratings in its
+  sentences are not checked. The preview always shows the server's real dishes and prices, and only those can be ordered.
+- **An address in a city we do not serve is accepted** (N11): "Kolkata" passes for a Bengaluru user, because only the supported cities are
+  recognised. The address is shown in the preview before you say yes.
+- **Broken Unicode** (a lone surrogate) in an allergy or address answers 500 with a clean message instead of 422 (N12).
+- **The allergies "all" or "severe" on their own** are not refused at sign-up (N13). They count as unrecognised: every dish with an allergen
+  label is blocked and the user is warned.
+- **The second confirmation cannot prove that a human answered** (N14). It needs two separate requests, but an MCP client can send them
+  within a second. Genie itself always waits for the user's own yes.
 - An order can have at most 50 items (20 of one dish). The ETA does not grow with the number of items.
 - More, with reasons: [ARCHITECTURE.md](ARCHITECTURE.md#trade-offs-and-known-limits).
 
