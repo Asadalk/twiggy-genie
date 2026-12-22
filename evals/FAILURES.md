@@ -157,6 +157,7 @@ question that helps to find food. The question is arguably fine; we did not loos
 | N3 | "under 300rs" was not read; "max 2 dosas" became a Rs 2 limit | the intents write "under 300" |
 | N5 | a new allergy or budget between the two questions was never mentioned, the second yes still ordered | profiles never change mid-order |
 | N10 | "yes" with a thumbs down, a cross or an Arabic question mark placed the order | the scripted yes is clean |
+| Long chats | after 60 messages every request was refused (422); after 30 a stated spending limit was silently forgotten | intents take 1 to 3 turns |
 | N4 | `cashewnuts`, `diary`... were unknown words, so labelled dishes could be ordered | the intents use exact labels |
 
 ## What this eval does NOT show

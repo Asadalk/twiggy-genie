@@ -75,6 +75,11 @@ system/tool messages). G6 names (`grounding.py`): each sentence is held back unt
 tool result or earlier in the conversation; otherwise the draft is sent back (at most twice) and then code answers with
 real dishes. G7 at most 5 searches per message (3 if nothing is found), then a plain "I couldn't find it".
 
+G8 long chats (`memory.py`): the LLM sees the last 30 messages. The spending limit and the user's own sentences about what they must not eat are
+returned as `memory` in the `done` event, and the client sends them back on that message. So the page can send only the end of a long chat
+(`toSend` in `app.js`), and nothing the server needs is lost. These sentences reach the LLM as user text, never as system text. Clients may
+also send the whole chat.
+
 ### Errors and limits
 Clients only ever see our own messages. Any other exception becomes `INTERNAL_ERROR` with a reference that finds the real
 error in the server logs (`errors.internal_error`; MCP, REST and chat; `test_clean_errors.py`). Rate limits (`limits.py`, numbers in
@@ -112,7 +117,7 @@ exactly **one** question only when the request cannot be searched at all ("somet
 - **Allergy words:** labels, compounds and common typos are read in `allergens.py`. A word we do not recognise blocks every dish with any allergen
   label; the 875 dishes without a label stay possible after a warning and a second yes.
 - **Spending limits are read by rules** (`spending.py`): the limit is the total including delivery. An unusual phrasing can be missed; a limit the
-  LLM reads from the user's own number is then kept for that message.
+  LLM reads from the user's own number is then kept for the chat.
 - **A chat client that does not send `confirmation_id` back can never order**: it is shown the preview again each time (fail closed).
 - **People behind one network share the per-IP limits**, and windows are fixed, so a burst across a boundary can reach twice the limit.
 - **Sanitiser is heuristic** (regex on instruction-like sentences). It is only layer 1; a missed phrase is still
