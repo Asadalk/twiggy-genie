@@ -3,11 +3,12 @@
 The LLM only sees the last messages, and the page only sends those. So every reply carries a small memory
 (`memory` in the done event) which the client sends back on that message, like `confirmation_id`.
 The memory holds only the user's own words and number, so a client that changes it fools nobody but itself.
-The PROFILE's allergies do not depend on this: the server enforces them on every call.
+`rules` is the same in a form code can enforce (restrictions.py). The PROFILE does not depend on any of this.
 """
 import re
 
 from twiggy.allergens import normalize_allergens
+from twiggy.restrictions import rules_from
 
 MAX_SAID, MAX_LEN = 40, 300
 MAX_LIMIT = 10_000_000
@@ -40,13 +41,14 @@ def clean(raw) -> dict | None:
     ok = isinstance(limit, int) and not isinstance(limit, bool) and 0 < limit <= MAX_LIMIT
     return {"limit_rupees": limit if ok else None,
             "said": [" ".join(s.split())[:MAX_LEN] for s in said if isinstance(s, str) and s.strip()][-MAX_SAID:]
-            if isinstance(said, list) else []}
+            if isinstance(said, list) else [],
+            "rules": rules_from(raw["rules"]).as_dict() if isinstance(raw.get("rules"), dict) else None}
 
 
 def last_memory(hist: list[dict]) -> tuple[int, dict]:
     """(index of the newest message with a memory or -1, that memory)."""
     return next(((i, hist[i]["memory"]) for i in range(len(hist) - 1, -1, -1) if hist[i].get("memory")),
-                (-1, {"limit_rupees": None, "said": []}))
+                (-1, {"limit_rupees": None, "said": [], "rules": None}))
 
 
 def said_so_far(hist: list[dict]) -> list[str]:

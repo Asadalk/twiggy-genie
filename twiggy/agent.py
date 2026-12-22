@@ -15,6 +15,8 @@ What CODE decides (the LLM cannot override these):
       after a fixed number of tries with a plain "I couldn't find it" written by code.
   G5  Any message that is not a clear yes cancels the preview shown in this chat BEFORE the LLM is called, so an AI
       failure cannot lose a "no". A plain "no"/"cancel" is also answered by code.
+  G6  Allergies and diet that the user states in the chat are read by code (twiggy.restrictions) and handed to the
+      service layer with every tool call, on top of the profile. They can only make it stricter.
 Server-side guardrails (allergen/diet/closed/budget) apply underneath regardless of any of this.
 """
 import json
@@ -35,6 +37,7 @@ from twiggy.llm import LLMError
 from twiggy.mcp_server import build_mcp, current_user
 from twiggy.memory import clean as clean_memory
 from twiggy.memory import said_so_far
+from twiggy.restrictions import Rules, chat_rules, named, tighten
 from twiggy.spending import extract_limit_rupees, said_by_user
 
 MAX_STEPS = 9
@@ -157,6 +160,7 @@ class TurnState:
     asked_to_confirm: bool = False      # our previous message ended with a real order question
     limit_rupees: int | None = None
     said: list[str] = field(default_factory=list)            # what the user said about their food, in this whole chat
+    rules: Rules = field(default_factory=Rules)              # the same as code enforces it (G6)
     user_text: str = ""
     cart_mutated: bool = False
     preview_data: dict | None = None
@@ -242,7 +246,7 @@ def _load_state(user: dict, shown_id: str | None) -> TurnState:
         st.pending_confirmation_id = row["id"] if row and row["fresh"] and not row["used_at"] else None
         # stored on the confirmation itself: nothing else the page does in between can lose it
         st.second_confirm_pending = bool(row and row["extra_asked_at"])
-        cart = service.view_cart(c, user)
+        cart = service.view_cart(c, tighten(user, user.get("chat_rules")))
     st.cart_summary = cart.model_dump(mode="json")
     return st
 
@@ -259,6 +263,10 @@ def _system_message(user: dict, st: TurnState) -> str:
     limit = (f"\nSPENDING LIMIT for this order: ₹{st.limit_rupees} TOTAL including the ₹30 delivery fee, so the "
              f"dishes must add up to at most ₹{max(st.limit_rupees - 30, 0)}. The app enforces this; "
              "choose dishes that fit." if st.limit_rupees else "")
+    if rules := named(st.rules):
+        limit += (f"\nFOOD RULES from this chat, enforced by the app for the whole order on top of the profile: {rules}. "
+                  "Somebody else's allergy covers all dishes and ends when the order is placed. If the user wants a rule gone, they "
+                  "must say so plainly, e.g. \"I'm not allergic to X\", \"dairy is fine\" or \"non veg is ok\".")
     return (SYSTEM_PROMPT + limit + f"\nUSER PROFILE (from the server): diet={user['diet']}, "
             f"allergens={sorted(profile_of(user).allergens) or 'none'}, city={user['city']}, budget={budget}."
             f"\nCURRENT CART: {cart_txt}\n{pend}")
@@ -417,7 +425,8 @@ def _done_event(st, text, t0) -> dict:
             # clients must send this back on the assistant message: a "yes" counts only for this preview
             "confirmation_id": st.asked_about,
             # also to be sent back: lets the client drop old messages without losing the limit or a stated allergy
-            "memory": {"limit_rupees": None if st.order_placed else st.limit_rupees, "said": st.said}}
+            "memory": {"limit_rupees": None if st.order_placed else st.limit_rupees, "said": st.said,
+                       "rules": st.rules.as_dict()}}
 
 
 def cancel_pending(user: dict, history: list[dict]) -> bool:
@@ -478,7 +487,11 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         return
     question, shown_id = _order_question(hist)
     cancelled = await anyio.to_thread.run_sync(lambda: cancel_pending(user, hist))      # first of all: G5
+    rules = chat_rules(hist)
+    profile_allergens = profile_of(user).allergens
+    user = {**user, "chat_rules": {"allergens": sorted(rules.all_allergens()), "diet": rules.strictest_diet()}}      # G6
     st = await anyio.to_thread.run_sync(lambda: _load_state(user, shown_id))
+    st.rules = rules
     st.preview_cancelled = cancelled
     st.latest_user_affirmative = is_affirmative(hist[-1]["content"])
     st.asked_to_confirm = question is not None
@@ -503,6 +516,10 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
             return
         elif ok:
             text = render_order(payload)
+            before = named(st.rules)
+            st.rules.end_order()
+            if named(st.rules) != before:
+                text += f" The food rules for this order ({before}) are finished; if somebody still has an allergy next time, tell me again."
         elif code == "NEEDS_EXTRA_CONFIRMATION":
             reason = payload["reason"].replace("the user's", "your")
             st.asked_about = st.pending_confirmation_id
@@ -600,6 +617,11 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         out = []
         async for ev in _call_and_emit(user, st, "auto_preview", "preview_order", {}, out):
             yield ev
+    if kept := sorted(rules.not_allergic & profile_allergens):
+        note = (f"\n\nYour profile still lists {', '.join(k.replace('_', ' ') for k in kept)}, so I keep avoiding it. "
+                "You can change that in your profile.")
+        final_text += note
+        yield {"type": "token", "text": note}
     if st.preview_shown and st.preview_data:
         block = render_preview(st.preview_data)
         final_text = (final_text.strip() + "\n\n" + block).strip()

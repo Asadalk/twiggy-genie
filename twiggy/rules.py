@@ -54,15 +54,15 @@ def check_dish(profile: Profile, dish: Dish) -> Violation | None:
         names = ", ".join(sorted(hit))
         return Violation(
             "ALLERGEN",
-            f"'{dish.name}' ({dish.id}) contains or may contain {names}, which the user is "
-            f"allergic to. Do not add it; suggest a different dish that is free of {names}.",
+            f"'{dish.name}' ({dish.id}) contains or may contain {names}, which the user "
+            f"must avoid. Do not add it; suggest a different dish that is free of {names}.",
         )
     if word := _unclear_allergy(dish, profile.allergens):
         has = ", ".join(sorted(set(dish.allergens) | allergens_in_name(dish.safety_text)))
         return Violation(
             "ALLERGEN",
             f"'{dish.name}' ({dish.id}) contains {has}, and we do not recognise the allergy '{word}', so it could mean "
-            "one of these. Do not add it. Ask the user what they are allergic to and correct it in the profile.")
+            "one of these. Do not add it. Ask the user what they are allergic to (and to correct it in the profile, if it is there).")
     vt = effective_veg_type(dish)
     d = profile.diet
     if d == "veg" and vt != "veg":

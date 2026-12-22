@@ -11,6 +11,7 @@ import unicodedata
 from twiggy import service
 from twiggy.db import connect
 from twiggy.errors import ToolError, internal_error
+from twiggy.restrictions import tighten
 
 log = logging.getLogger("twiggy.tools")
 
@@ -20,10 +21,13 @@ def execute(conn, user: dict, fn, args: dict):
     remembered (keep_writes): e.g. 'the second confirmation was asked' has to survive."""
     kept: ToolError | None = None
     res = None
+    # Only Genie sets this (allergies and diet the user stated in the chat). It is not a tool argument.
+    chat_rules = user.get("chat_rules")
     with conn.transaction():
         # The caller's copy of the profile may be seconds old (a Genie turn streams for a while). Use the current
         # one and hold it until commit, so diet, allergens, budget and address cannot change mid-call.
         user = conn.execute("SELECT * FROM users WHERE id=%s FOR SHARE", (user["id"],)).fetchone() or user
+        user = tighten(user, chat_rules)
         try:
             res = fn(conn, user, **args)
         except ToolError as e:

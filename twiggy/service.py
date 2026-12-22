@@ -103,7 +103,7 @@ def _allergy_warning(user: dict) -> str | None:
         meant = suggestion(word)
         out.append(f"We do not recognise the allergy '{word.replace('_', ' ')}'{f' (did you mean {meant}?)' if meant else ''}. To be safe, "
                    "every dish with any allergen label is blocked, and we cannot verify the others. Ask the user what it is "
-                   "and to correct it in their profile.")
+                   "(and to correct it in their profile, if it is there).")
     return " ".join(out) or None
 
 
