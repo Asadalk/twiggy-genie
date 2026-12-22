@@ -45,7 +45,7 @@ whatever client, or however fooled an LLM, is on the other side.
 - `carts` (one per user, single restaurant, `version`), `cart_items`, `confirmations`, `orders` + `order_items`
   (names/prices snapshotted at order time). Order status is **derived** from `placed_at` + elapsed time
   (`lifecycle.py`), only `CANCELLED` is stored.
-- `tool_audit` (every tool call incl. failures, no tokens), `eval_token_events` (rate limiting).
+- `tool_audit` (every tool call incl. failures, no tokens), `eval_token_events` and `usage_counters` (rate limiting).
 
 ## Guardrails and where they live
 | Invariant | Enforced in | Proven by |
@@ -68,7 +68,15 @@ the confirmation id is the pending one (the LLM's value is ignored). "Clear yes"
 message must have ended with the order question; anything else is asked again. A clear yes bypasses the LLM entirely. G2 the
 high-value flag is hidden from the model and set by code. G3 a preview is always made and rendered from server numbers.
 G4 the user's stated spending limit is enforced by code. G5 clients can only send user/assistant text (no forged
-system/tool messages).
+system/tool messages). G6 names (`grounding.py`): each sentence is held back until its dish and restaurant names are found in a
+tool result or earlier in the conversation; otherwise the draft is sent back (at most twice) and then code answers with
+real dishes. G7 at most 5 searches per message (3 if nothing is found), then a plain "I couldn't find it".
+
+### Errors and limits
+Clients only ever see our own messages. Any other exception becomes `INTERNAL_ERROR` with a reference that finds the real
+error in the server logs (`errors.internal_error`; MCP, REST and chat; `test_clean_errors.py`). Rate limits (`limits.py`, numbers in
+the README) are counted in Postgres because serverless instances share no memory. They are per IP because tokens are free.
+`/mcp` has none: it costs no LLM money and clients call it in bursts.
 
 ## Ask vs act (Genie)
 Act when a cuisine/dish/mood plus constraints is enough to find something: pick the single best-rated safe match, add
@@ -88,6 +96,10 @@ exactly **one** question only when the request cannot be searched at all ("somet
 - **Location is the city centre** (the token endpoint only receives a city). ETA = max prep + haversine / 20 km/h.
   So today the 25 km limit separates cities (every restaurant is ≤ 12.2 km from its city centre, the nearest two cities
   are 121 km apart) but cannot catch a long trip inside one city. It would once addresses have real coordinates.
+- **The name check is a word list**, not understanding. An invented name without any food or venue word can slip through; it
+  cannot be ordered, because `add_to_cart` needs a real dish id. History comes from the client, so a user who forges an
+  earlier reply can make Genie repeat their own words to themselves.
+- **People behind one network share the per-IP limits**, and windows are fixed, so a burst across a boundary can reach twice the limit.
 - **Sanitiser is heuristic** (regex on instruction-like sentences). It is only layer 1; a missed phrase is still
   harmless because behaviour never depends on free text.
 - `/api/eval/token` is public by contract; abuse is limited by per-IP/global hourly caps (in Postgres) and 45-day
