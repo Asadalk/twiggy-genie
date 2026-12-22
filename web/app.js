@@ -156,6 +156,8 @@ async function send(text) {
           case "token":
             if (ev.block) break;                       // server-rendered preview text: shown as a card instead
             { const b = ensureBot(); b.dataset.raw = (b.dataset.raw || "") + ev.text; b.innerHTML = md(b.dataset.raw); scroll(); } break;
+          case "retract":                              // the reply was rejected by the server's fact check
+            if (cur) { cur.remove(); cur = null; } box().append(thinking); break;
           case "tool_call":
             thinking.remove(); cur = null;
             if (!trace || trace.nextSibling) { trace = document.createElement("div"); trace.className = "trace"; box().append(trace); }

@@ -10,6 +10,8 @@ What CODE decides (the LLM cannot override these):
       the LLM's tool schema entirely.
   G3  After a preview, the reply always ends with a question; the preview card comes from the
       server's numbers, not from LLM prose.
+  G4  Dish and restaurant names: only ones a tool returned are shown (twiggy.grounding), and searching stops
+      after a fixed number of tries with a plain "I couldn't find it" written by code.
 Server-side guardrails (allergen/diet/closed/budget) apply underneath regardless of any of this.
 """
 import json
@@ -25,10 +27,14 @@ from twiggy import service
 from twiggy.auth import profile_of
 from twiggy.config import settings
 from twiggy.db import connect
+from twiggy.grounding import Evidence, SentenceGate, mentions_food
 from twiggy.llm import LLMError
 from twiggy.mcp_server import build_mcp, current_user
 
-MAX_STEPS = 8
+MAX_STEPS = 9
+MAX_SEARCHES = 5              # per user message; then Genie must use what it found or say there is no such dish
+MAX_EMPTY_SEARCHES = 3        # stop earlier when nothing at all was found
+MAX_REWRITES = 2              # drafts sent back because they named something no tool returned
 MAX_HISTORY = 30
 MAX_MSG_CHARS = 2000
 
@@ -64,7 +70,9 @@ WHEN TO ASK vs ACT
 - If the user asks for something they cannot have (allergen/diet), say so in one line and offer 1-2
   safe alternatives found with the tools. Never add a dish that a tool rejected.
 - ONLY mention dishes, restaurants and prices that appeared in a tool result in this conversation.
-  Never invent any. If you have not searched yet, search first.
+  Never invent any. If you have not searched yet, search first. This is checked: a reply naming anything else
+  is rejected. Before offering an alternative ("would you like ... instead?"), search for it.
+- If two or three searches find nothing suitable, stop and say plainly that there is no such dish.
 - The profile budget is only a default hint. If the user explicitly asks for something that costs more
   (e.g. "10 biryanis for the office"), do what they ask: add it and preview; the server will require an
   extra confirmation when the total is large. Do not refuse or shrink the order on budget grounds.
@@ -157,6 +165,10 @@ class TurnState:
     cart_summary: dict = field(default_factory=dict)
     usage: dict = field(default_factory=lambda: {"prompt": 0, "completion": 0, "llm_calls": 0})
     tool_calls: int = 0
+    evidence: Evidence = field(default_factory=Evidence)
+    searches: list[dict] = field(default_factory=list)       # filters of each search made this turn
+    found: dict = field(default_factory=dict)                # dish id -> (dish, restaurant name) returned this turn
+    searches_refused: int = 0
 
 
 _TOOLS_CACHE: list[dict] | None = None
@@ -239,6 +251,12 @@ def _tool_result_text(obj) -> str:
 async def _exec_tool(user: dict, st: TurnState, name: str, args: dict) -> tuple[bool, dict, str | None]:
     """Gate, then run one tool through the real MCP tool layer. Returns (ok, payload, error_code)."""
     args = {k: v for k, v in args.items() if v is not None}
+    if name in ("search_restaurants", "get_menu"):
+        if len(st.searches) >= MAX_SEARCHES or (len(st.searches) >= MAX_EMPTY_SEARCHES and not st.found):
+            st.searches_refused += 1
+            return False, {"error": "SEARCH_LIMIT", "message": "You have searched enough. Either add the best dish you "
+                           "already found, or tell the user plainly that there is no such dish. Do not search again."}, "SEARCH_LIMIT"
+        st.searches.append(args)
     if name == "place_order":
         gate = _gate_place_order(st)
         if gate:
@@ -307,6 +325,24 @@ def render_order(o: dict) -> str:
             f"{o['status']}, arriving in about {o['eta_minutes']} min. Ask me to track it anytime.")
 
 
+def render_not_found(user: dict, st: TurnState) -> str:
+    """Written by code from the searches really made, so it can only name real dishes."""
+    asked = [a.get("dish_query") or a.get("name") or a.get("cuisine") for a in st.searches]
+    wanted = next((a for a in asked if a), None)
+    limit = f" for ₹{st.limit_rupees} or less including delivery" if st.limit_rupees else ""
+    text = (f"Sorry, I couldn't find {f'“{wanted}”' if wanted else 'a dish like that'} in {user['city']}{limit} "
+            "that fits your diet and allergies.")
+    return f"{text} {_render_options(st)}".strip()
+
+
+def _render_options(st: TurnState) -> str:
+    best = sorted(st.found.values(), key=lambda f: f[0]["price_paise"])[:3]
+    if not best:
+        return "Would you like to try a different dish or cuisine?"
+    items = "; ".join(f"{d['name']} from {r} ({_inr(d['price_paise'])} + ₹30 delivery)" for d, r in best)
+    return f"The closest I found: {items}. Would you like one of these?"
+
+
 def _order_question(hist: list[dict]) -> str | None:
     """Which order question did our previous message END with (preview, second, or none)?"""
     prev = next((m for m in reversed(hist[:-1]) if m["role"] == "assistant"), None)
@@ -322,6 +358,11 @@ async def _call_and_emit(user, st, call_id: str, name: str, args: dict, out: lis
     ok, payload, code = await _exec_tool(user, st, name, args)
     ms = int((time.perf_counter() - t1) * 1000)
     out.append((ok, payload, code))
+    st.evidence.add_payload(payload)
+    if ok and name == "search_restaurants":
+        st.found |= {d["id"]: (d, x["name"]) for x in payload["restaurants"] for d in x["matching_dishes"]}
+    if ok and name == "get_menu":
+        st.found |= {d["id"]: (d, payload["restaurant"]["name"]) for d in payload["dishes"]}
     if ok and name == "preview_order":
         st.preview_shown = True
         st.preview_data = payload
@@ -380,17 +421,23 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         yield _done_event(st, text, t0)
         return
 
+    st.evidence.add_payload(st.cart_summary)
+    for m in hist:                       # the user's own words, and earlier replies (already checked when sent)
+        st.evidence.add_text(m["content"])
     messages = [{"role": "system", "content": _system_message(user, st)}, *hist]
     tools = await llm_tools()
-    final_text = ""
+    asked_for_food = await anyio.to_thread.run_sync(lambda: mentions_food(hist[-1]["content"]))
+    final_text, finished, rewrites = "", False, 0
     for _step in range(MAX_STEPS):
-        text, calls = "", []
+        text, calls, shown, gate = "", [], False, SentenceGate(st.evidence)
         st.usage["llm_calls"] += 1
         try:
             async for kind, val in llm.stream(messages, tools):
                 if kind == "text" and val:
                     text += val
-                    yield {"type": "token", "text": val}
+                    if ready := gate.feed(val):
+                        shown = True
+                        yield {"type": "token", "text": ready}
                 elif kind == "tool_calls":
                     calls = val
                 elif kind == "usage":
@@ -399,8 +446,26 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         except LLMError as e:           # degrade to a clean message; cart/orders stay consistent
             yield {"type": "error", "message": f"{e}. Your cart is unchanged by this failure; please retry."}
             return
+        if ready := gate.finish():
+            shown = True
+            yield {"type": "token", "text": ready}
         if not calls:
-            final_text = text
+            unsearched = asked_for_food and not st.tool_calls and not rewrites
+            if (gate.bad or unsearched) and rewrites < MAX_REWRITES and not st.preview_shown:
+                rewrites += 1
+                if shown:
+                    yield {"type": "retract"}            # the page removes the unfinished reply
+                why = (f"it named {', '.join(gate.bad)}, which no tool returned. Name only dishes and restaurants from tool "
+                       "results; to offer an alternative, search for it first" if gate.bad else
+                       "you answered about food without searching. Search first, then answer from the results")
+                messages += [{"role": "assistant", "content": text},
+                             {"role": "system", "content": f"Your reply was NOT shown to the user, because {why}."}]
+                continue
+            final_text, finished = gate.kept, True       # bad sentences are left out
+            if gate.bad and not st.preview_shown and not st.cart_mutated:
+                extra = _render_options(st) if st.found else render_not_found(user, st)
+                final_text = f"{final_text.strip()} {extra}".strip()
+                yield {"type": "token", "text": extra}
             break
         messages.append({"role": "assistant", "content": text or None, "tool_calls": [
             {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
@@ -417,8 +482,11 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
                 yield ev
             messages.append({"role": "tool", "tool_call_id": c["id"],
                              "content": _tool_result_text(out[0][1])})
-    else:
-        final_text = ""
+        if st.searches_refused >= 2:                      # told to stop, still searching: code answers instead
+            break
+    if not finished and st.searches and not st.preview_shown and not st.cart_mutated:
+        final_text = render_not_found(user, st)
+        yield {"type": "token", "text": final_text}
 
     # G3: the cart changed but the model produced no preview (and is not asking the user something)
     # -> make the real preview ourselves, so the user is never left without a confirmable order.
