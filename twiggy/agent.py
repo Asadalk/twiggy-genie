@@ -293,7 +293,7 @@ def _system_message(user: dict, st: TurnState) -> str:
         limit += (f"\nCANNOT BE ORDERED. The app itself tells the user this at the top of your reply: \"{st.request.reason()}\" Do not repeat "
                   "it. Search for the closest alternatives, offer 1-2 of them by name and ask which one they want. Do not add a different dish now.")
         if also := st.request.also_wanted():
-            limit += f" The user ALSO asked for: {also}. That can be ordered: search for it, add it and preview it as usual."
+            limit += f" The user ALSO asked for: {also}. That can be ordered: pick the best match yourself, add it and preview it. Do not ask which one."
     elif st.request.offered is not None:
         limit += ("\nThe user could not have the dish they named, and you offered an alternative. Add it only if this message agrees to it "
                   "or asks for a dish.")
@@ -674,7 +674,8 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
                 continue
             final_text, finished = gate.kept, True       # bad sentences are left out
             if st.request.refused:
-                if gate.bad and not settled:                 # a draft cut off in the middle: code writes the whole reply
+                removed = st.money.replaced and not st.request.names_one_of(final_text, st.found)
+                if (gate.bad or removed) and not settled:    # a draft with holes in it: code writes the whole reply
                     if shown:
                         yield {"type": "retract"}
                     st.reasons_shown.clear()

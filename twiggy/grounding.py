@@ -151,7 +151,7 @@ class SentenceGate:
         """Returns the text that may be shown now. After the first bad sentence nothing more is released."""
         self.buf += delta
         out = ""
-        while m := re.search(r"(?:(?<!\b[Rr]s)\.|[!?])\s+|\n+", self.buf):
+        while m := re.search(r"(?:(?<!\b[Rr]s)(?<!^\d)\.|[!?])\s+|\n+", self.buf):
             sentence, self.buf = self.buf[:m.end()], self.buf[m.end():]
             out += self._check(sentence)
         return out

@@ -175,6 +175,17 @@ async def test_why_after_a_limit_refusal_gets_the_reason():
     assert "above your ₹300 limit. Which dish would you like instead?" in ev[-1]["text"] and ev[-1]["text"] == shown_text(ev)
 
 
+@pytest.mark.parametrize("draft", [
+    "Here are two close alternatives you might like:\n\n1. Masala Dosa: ₹272 + ₹30 = ₹302.\n2. Mysore Masala Dosa: ₹272 + ₹30 = ₹302.\n\nWhich one would you prefer?",
+    "Two options: 1. A dosa for ₹272, total ₹302. 2. Another for ₹286, total ₹316. Which one would you prefer?"])
+async def test_removed_sums_leave_no_fragments(draft):
+    """Live 2026-12-22, twice: the list items held sums, code removed them, and '1. 2. Which one?' was left."""
+    _, _, ev, _ = await refused(allergens=[], text="mysore masala dosa under 300rs",
+                                steps=[[call("search_restaurants", dish_query="mysore masala dosa", max_price_rupees=270)], [say(draft)]])
+    out = ev[-1]["text"]
+    assert "Which one would you prefer" not in out and "1." not in out and out.endswith("?") and out == shown_text(ev)
+
+
 async def test_cart_changes_stay_possible():
     u, h = mkuser("nonveg", ["egg"]), []
     cart_add(u, DOSA)
