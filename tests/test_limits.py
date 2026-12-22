@@ -143,7 +143,9 @@ def test_window_ends_and_the_numbers_are_the_documented_ones():
     limits.hit(one, "k")
     time.sleep(1.1)
     limits.hit(one, "k")                                   # a new window: allowed again
-    assert REAL == [(60, 60), (200, 3600), (15, 60)]
+    assert REAL == [(60, 60), (600, 3600), (15, 60)]
+    defaults = type(settings).model_fields
+    assert (defaults["llm_daily_calls"].default, defaults["llm_daily_calls_per_ip"].default) == (2000, 1500)
 
 
 def test_a_no_that_hits_the_rate_limit_still_cancels(http, monkeypatch):

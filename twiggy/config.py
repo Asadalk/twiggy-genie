@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     confirmation_ttl_seconds: int = 300
     # one chat turn makes about 3-4 LLM calls (~$0.001 each): the site cap is roughly $2 a day
     llm_daily_calls: int = 2000
-    llm_daily_calls_per_ip: int = 600
+    llm_daily_calls_per_ip: int = 1500
 
 
 settings = Settings()

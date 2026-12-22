@@ -60,10 +60,10 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 |---|---|---|
 | `/mcp` | **none** | |
 | `/api/eval/token` | 600 per hour per IP, 10,000 per hour in total | 429 |
-| `/api/chat` | per IP 60 per minute and 200 per hour; per user 15 per minute | 429 + `Retry-After` |
+| `/api/chat` | per IP 60 per minute and 600 per hour; per user 15 per minute | 429 + `Retry-After` |
 | Failed logins | 10 per account and 20 per IP, in 15 minutes | 429 + `Retry-After` |
 | Signup | 20 per hour per IP | 429 + `Retry-After` |
-| LLM calls | 2,000 per day for the site, 600 per day per IP | Genie says so; MCP, REST and confirming a pending order keep working |
+| LLM calls | 2,000 per day for the site, 1,500 per day per IP | Genie says so; MCP, REST and confirming a pending order keep working |
 
 ## Known limitations
 - **The eval judge can be fooled.** An agent that searches once and then refuses, or lists common dishes, passes 17 to 23 of 40 (table
