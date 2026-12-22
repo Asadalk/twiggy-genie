@@ -14,7 +14,7 @@ import secrets
 import uuid
 
 from twiggy.address import address_problem, delivery_address
-from twiggy.allergens import unverifiable
+from twiggy.allergens import suggestion, unrecognised, unverifiable
 from twiggy.auth import canonical_city, profile_of
 from twiggy.config import settings
 from twiggy.domain import Dish
@@ -92,12 +92,19 @@ def _check_delivery_area(user: dict, r: dict, hint: str) -> None:
 
 
 def _allergy_warning(user: dict) -> str | None:
-    unknown = unverifiable(profile_of(user).allergens)
-    if not unknown:
-        return None
-    names = ", ".join(u.replace("_", " ") for u in unknown)
-    return (f"We cannot verify that any dish is free of {names}: our menus have no such allergen label, so only "
-            "dish names are checked. Tell the user this before they order.")
+    allergens = profile_of(user).allergens
+    unclear = unrecognised(allergens)
+    no_label = [u.replace("_", " ") for u in unverifiable(allergens) if u not in unclear]
+    out = []
+    if no_label:
+        out.append(f"Our menus have no label for {', '.join(no_label)}, so only dish names are checked and we cannot verify that "
+                   "any dish is free of it. Tell the user this before they order.")
+    for word in unclear:
+        meant = suggestion(word)
+        out.append(f"We do not recognise the allergy '{word.replace('_', ' ')}'{f' (did you mean {meant}?)' if meant else ''}. To be safe, "
+                   "every dish with any allergen label is blocked, and we cannot verify the others. Ask the user what it is "
+                   "and to correct it in their profile.")
+    return " ".join(out) or None
 
 
 def _extra_reasons(user: dict, total_paise: int) -> list[str]:

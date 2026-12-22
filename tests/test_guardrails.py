@@ -369,3 +369,23 @@ def test_cart_left_behind_in_another_city_has_no_eta():
     u = mkuser("veg", city="Bengaluru")
     assert cart_add(u, "D0001").eta_minutes
     assert call(service.view_cart, move(u, "Delhi")).eta_minutes is None
+
+
+# ---- red-team 2, N4: the exploit, and what the warning says
+@pytest.mark.parametrize("word", ["cashewnuts", "cashewnutz", "kaajuu"])
+def test_misspelt_nut_allergy_cannot_order_a_nut_dish(word):
+    u = mkuser("nonveg", [word], city="Mumbai")
+    assert code_of(lambda: cart_add(u, "D1700")) == "ALLERGEN"                        # tags: dairy, tree_nut
+
+
+def test_warnings_never_deny_a_label_that_the_menus_have():
+    def warning(*allergens):
+        return " ".join(n for n in call(service.search_restaurants, mkuser("nonveg", allergens)).notes if "allerg" in n or "label" in n)
+    for word in ("cashewnuts", "diary", "peanutbutter", "eggwhite", "nuts"):
+        assert warning(word) == ""                                                     # understood: nothing to warn about
+    assert "no label for sesame" in warning("sesame") and "no label for fish" in warning("fish")
+    for word in ("chesee", "xyzzy"):
+        text = warning(word)
+        assert "do not recognise" in text and word in text and "no label for" not in text
+    assert "did you mean dairy?" in warning("chesee")
+    assert "no label for sesame" in warning("sesame", "xyzzy") and "no label for xyzzy" not in warning("sesame", "xyzzy")

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from twiggy.allergens import KNOWN_ALLERGENS, normalize_allergens, unverifiable
+from twiggy.allergens import KNOWN_ALLERGENS, VOCABULARY, normalize_allergens, unverifiable
 from twiggy.domain import Dish, Profile
 from twiggy.rules import check_dish
 
@@ -130,3 +130,58 @@ def test_every_allergen_value_in_the_dataset_is_known():
 def test_normalize_edges_and_idempotence(word, expected):
     once = normalize_allergens([word])
     assert once == expected and normalize_allergens(once) == once
+
+
+# ---- red-team 2, N4: compounds and typos. "cashewnuts" used to allow all 348 dishes tagged tree_nut
+MORE_SPELLINGS = {
+    "tree_nut": ["cashewnuts", "cashewnut", "CashewNuts", "badaam", "almondmilk", "walnutoil", "treenutallergy", "nutfree", "casew nuts", "mixednuts"],
+    "peanut": ["peanutbutter", "peanutoil", "mungphali", "singdana", "penuts", "groundnutoil", "peanutallergy", "allnuts", "\u092e\u0942\u0902\u0917\u092b\u0932\u0940"],
+    "dairy": ["diary", "Diary products", "panir", "mozzarella", "milkproducts", "dairyproducts", "milkpowder", "lactosefree", "cowmilk",
+              "cheez", "buttermilk", "\u0926\u0942\u0927", "wheyprotein"],
+    "gluten": ["chapati", "chapatis", "pasta", "wheatflour", "glutenfree", "glutin", "wholewheat", "maidaflour", "weat"],
+    "egg": ["eggwhite", "eggwhites", "eggyolk", "eggpowder", "egs"],
+    "soy": ["soja", "soyamilk", "soysauce", "soyprotein", "soybeanoil", "legumes", "beans"],
+    "shellfish": ["shelfish", "prawan", "shellfishallergy", "crabsallergy"],
+}
+
+
+@pytest.mark.parametrize("tag,word", [(t, w) for t, ws in MORE_SPELLINGS.items() for w in ws])
+def test_compounds_and_typos_become_the_label(tag, word):
+    p = P("nonveg", [word])
+    assert tag in p.allergens and unverifiable(p.allergens) == []
+    assert not [d.id for d in _all_dishes() if tag in d.allergens and check_dish(p, d) is None]
+    assert normalize_allergens(p.allergens) == p.allergens
+
+
+@pytest.mark.parametrize("word", ["xyzzy", "chesee", "cacahuete", "erdnuss", "lait", "all", "severe", "everything", "peanutchikkki", "qwheatq",
+                                  "\u0441\u044b\u0440", "dairyy stuffs"])
+def test_a_word_we_do_not_recognise_blocks_every_dish_with_any_allergen(word):
+    p = P("nonveg", [word])
+    allowed = [d for d in _all_dishes() if check_dish(p, d) is None]
+    assert not [d.id for d in allowed if d.allergens]
+    assert allowed or p.allergens & KNOWN_ALLERGENS                    # dishes without a label stay possible (second yes)
+
+
+def test_every_one_letter_typo_of_every_label_word_is_safe():
+    """Drop, double or swap one letter anywhere: no dish with that allergen may pass."""
+    dishes = [d for d in _all_dishes() if d.allergens]
+    one_per_combo = list({(d.name.split(" (")[0], d.allergens): d for d in dishes}.values())
+    leaks = []
+    for phrase, tags in VOCABULARY.items():
+        if len(phrase) < 5 or not phrase.isascii():
+            continue
+        typos = {phrase[:i] + phrase[i + 1:] for i in range(len(phrase))} | {phrase[:i] + phrase[i] + phrase[i:] for i in range(len(phrase))} | {
+            phrase[:i] + phrase[i + 1] + phrase[i] + phrase[i + 2:] for i in range(len(phrase) - 1)}
+        for t in typos:
+            p = P("nonveg", [t])
+            if any(set(d.allergens) & tags and check_dish(p, d) is None for d in one_per_combo):
+                leaks.append((phrase, t, sorted(p.allergens)))
+    assert not leaks, leaks[:20]
+
+
+@pytest.mark.parametrize("word", ["mustard", "eggplant", "coconut", "nutmeg", "butternut squash", "sesame oil", "sesameoil", "kiwi fruit", "bell pepper",
+                                  "food colour", "chickpeas", "strawberries"])
+def test_foods_without_a_label_are_not_mistaken_for_a_label(word):
+    p = P("nonveg", [word])
+    assert not p.allergens & KNOWN_ALLERGENS and unverifiable(p.allergens)
+    assert [d for d in _all_dishes() if d.allergens and check_dish(p, d) is None]      # not everything is blocked
