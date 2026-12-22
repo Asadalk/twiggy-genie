@@ -33,13 +33,16 @@ from twiggy.db import connect
 from twiggy.grounding import Evidence, SentenceGate, mentions_food
 from twiggy.llm import LLMError
 from twiggy.mcp_server import build_mcp, current_user
+from twiggy.memory import clean as clean_memory
+from twiggy.memory import said_so_far
 from twiggy.spending import extract_limit_rupees, said_by_user
 
 MAX_STEPS = 9
 MAX_SEARCHES = 5              # per user message; then Genie must use what it found or say there is no such dish
 MAX_EMPTY_SEARCHES = 3        # stop earlier when nothing at all was found
 MAX_REWRITES = 2              # drafts sent back because they named something no tool returned
-MAX_HISTORY = 30
+MAX_HISTORY = 30              # messages the LLM sees; limits and food rules from before are kept in memory.py
+MAX_READ = 1000               # messages of one request that we read at all
 MAX_MSG_CHARS = 2000
 # place_order refusals that mean "this is not what the user saw any more": show the order again
 STALE = frozenset({"CONFIRMATION_EXPIRED", "CART_CHANGED", "ADDRESS_CHANGED", "INVALID_CONFIRMATION"})
@@ -144,6 +147,7 @@ class TurnState:
     latest_user_affirmative: bool = False
     asked_to_confirm: bool = False      # our previous message ended with a real order question
     limit_rupees: int | None = None
+    said: list[str] = field(default_factory=list)            # what the user said about their food, in this whole chat
     user_text: str = ""
     cart_mutated: bool = False
     preview_data: dict | None = None
@@ -187,7 +191,7 @@ async def llm_tools() -> list[dict]:
 def clean_history(raw: list[dict]) -> list[dict]:
     """Clients may only send plain user/assistant text; no system/tool roles (history poisoning)."""
     out = []
-    for m in raw[-MAX_HISTORY:]:
+    for m in raw[-MAX_READ:]:
         role, content = m.get("role"), m.get("content")
         if role in ("user", "assistant") and isinstance(content, str) and content.strip():
             # keep the END of our own messages: that is where the yes/no question is
@@ -195,10 +199,24 @@ def clean_history(raw: list[dict]) -> list[dict]:
             cid = m.get("confirmation_id")
             if role == "assistant" and isinstance(cid, str) and re.fullmatch(r"cf_[\w-]{1,60}", cid):
                 msg["confirmation_id"] = cid
+            if role == "assistant" and (mem := clean_memory(m.get("memory"))):
+                msg["memory"] = mem
             out.append(msg)
-    while out and out[0]["role"] != "user":
-        out.pop(0)
     return out
+
+
+def _for_llm(hist: list[dict], said: list[str]) -> list[dict]:
+    """The last messages, plus what the user said earlier about their food. That goes in as the USER's words, not
+    as a system message: it is client text and gets no more trust than any other message."""
+    recent = [{"role": m["role"], "content": m["content"]} for m in hist[-MAX_HISTORY:]]
+    while recent and recent[0]["role"] != "user":
+        recent.pop(0)
+    seen = " ".join(" ".join(m["content"].replace("\u2019", "'").split()) for m in recent if m["role"] == "user")
+    earlier = [s for s in said if " ".join(s.split()) not in seen]
+    if earlier:
+        recent.insert(0, {"role": "user", "content": "Earlier in this chat I told you (still true unless I changed it later): "
+                          + " | ".join(earlier)})
+    return recent
 
 
 def _load_state(user: dict, shown_id: str | None) -> TurnState:
@@ -388,7 +406,9 @@ def _done_event(st, text, t0) -> dict:
             "cost_usd": round(cost, 6), "latency_ms": int((time.perf_counter() - t0) * 1000),
             "order_placed": st.order_placed, "preview_shown": st.preview_shown,
             # clients must send this back on the assistant message: a "yes" counts only for this preview
-            "confirmation_id": st.asked_about}
+            "confirmation_id": st.asked_about,
+            # also to be sent back: lets the client drop old messages without losing the limit or a stated allergy
+            "memory": {"limit_rupees": None if st.order_placed else st.limit_rupees, "said": st.said}}
 
 
 def cancel_pending(user: dict, history: list[dict]) -> bool:
@@ -452,6 +472,7 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
     st.asked_to_confirm = question is not None
     st.second_confirm_pending = st.second_confirm_pending and question == SECOND_QUESTION
     st.limit_rupees, st.user_text = extract_limit_rupees(hist), hist[-1]["content"]
+    st.said = said_so_far(hist)
 
     # Deterministic fast path: a plain "yes" to our order question. No LLM involved, so the model cannot loop,
     # re-preview or wander off at the one step that matters most.
@@ -491,7 +512,7 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
     for m in hist:                       # the user's own words, and earlier replies (already checked when sent)
         st.evidence.add_text(m["content"])
     messages = [{"role": "system", "content": _system_message(user, st)},
-                *({"role": m["role"], "content": m["content"]} for m in hist)]
+                *_for_llm(hist, st.said)]
     tools = await llm_tools()
     asked_for_food = await anyio.to_thread.run_sync(lambda: mentions_food(hist[-1]["content"]))
     final_text, finished, rewrites = "", False, 0

@@ -6,6 +6,8 @@ So a bare number below SMALLEST is never money unless a currency word, "k"/"hund
 """
 import re
 
+from twiggy.memory import last_memory
+
 SMALLEST = 50        # rupees; the delivery fee alone is 30
 
 _CUR = r"(?:rupees?|rupaye|rupay|bucks|inr|rs\.?|₹)"
@@ -70,8 +72,8 @@ def limit_in(text: str) -> tuple[bool, int | None]:
 
 def extract_limit_rupees(hist: list[dict]) -> int | None:
     """The user's most recent explicit spending limit for THIS order, read from their own messages after the last
-    placed order. Relying on the LLM to pass it along was a real failure (FAILURES.md F10)."""
-    start = 0
+    placed order, or from the chat memory when that message is no longer sent. Relying on the LLM to pass it along was a real failure (FAILURES.md F10)."""
+    start, (at, mem) = 0, last_memory(hist)
     for i, m in enumerate(hist):
         if m["role"] == "assistant" and "Order placed" in m["content"]:
             start = i + 1
@@ -80,7 +82,7 @@ def extract_limit_rupees(hist: list[dict]) -> int | None:
             mentioned, limit = limit_in(m["content"])
             if mentioned:
                 return limit
-    return None
+    return mem["limit_rupees"] if at >= start - 1 else None       # an order placed after the memory ends the limit
 
 
 def said_by_user(value: int, text: str) -> bool:

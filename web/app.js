@@ -131,16 +131,23 @@ function previewCard(p) {
 function staleCards() { $$(".card:not(.placed) .row").forEach((r) => r.remove()); }
 
 /* ---------- streaming chat ---------- */
+const SEND_LAST = 30;
+// Send only the end of a long chat. Never cut after the newest reply that carries Genie's memory (spending limit, what the
+// user said about their food): messages after it are not in that memory yet, e.g. when some calls failed.
+function toSend(history) {
+  const remembered = history.map((m) => Boolean(m.memory)).lastIndexOf(true);
+  return history.slice(Math.max(0, Math.min(history.length - SEND_LAST, remembered)));
+}
 async function send(text) {
   text = text.trim(); if (!text || state.busy) return;
   state.busy = true; $("#send").disabled = true; $("#suggest").classList.add("hidden");
   staleCards(); user(text); state.history.push({ role: "user", content: text });
   $("#input").value = ""; $("#input").placeholder = "Tell Genie what you feel like eating…";
-  let cur = null, trace = null, final = "", cid = null;
+  let cur = null, trace = null, final = "", cid = null, memory = null;
   const thinking = document.createElement("div"); thinking.className = "msg bot"; thinking.innerHTML = '<span class="dots"><span></span><span></span><span></span></span>'; box().append(thinking); scroll();
   const ensureBot = () => { if (!cur) { thinking.remove(); cur = bot(""); cur.textContent = ""; } return cur; };
   try {
-    const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + state.token }, body: JSON.stringify({ messages: state.history }) });
+    const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + state.token }, body: JSON.stringify({ messages: toSend(state.history) }) });
     if (r.status === 401) { logout(); return; }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail?.message || "Genie is unavailable (" + r.status + ")");
     const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
@@ -167,13 +174,16 @@ async function send(text) {
           case "preview": thinking.remove(); previewCard(ev.data); break;
           case "order": refreshOrder(); break;
           case "error": thinking.remove(); bot("Sorry: " + ev.message, "err"); break;
-          case "done": final = ev.text; cid = ev.confirmation_id; break;
+          case "done": final = ev.text; cid = ev.confirmation_id; memory = ev.memory; break;
         }
       }
     }
     thinking.remove();
     // the id goes back with the next message: "yes" places exactly the preview shown here, never a newer one
-    if (final) state.history.push({ role: "assistant", content: final, confirmation_id: cid });
+    if (final) {
+      for (const m of state.history) delete m.memory;          // only the newest one counts
+      state.history.push({ role: "assistant", content: final, confirmation_id: cid, memory });
+    }
     else if (cur) state.history.push({ role: "assistant", content: cur.dataset.raw || "" });
     saveHistory();
   } catch (e) {                                      // keep the user's message: a "no" must not vanish because a call failed

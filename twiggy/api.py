@@ -296,7 +296,7 @@ def cancel(order_id: Id, user: CurrentUser) -> OrderOut:
 
 
 class ChatIn(BaseModel):
-    messages: list[dict] = Field(max_length=60)
+    messages: list[dict]        # any length: agent.py reads the newest 1000 and shows the LLM the last 30
 
 
 @router.post("/chat")

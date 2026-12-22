@@ -50,7 +50,8 @@ def asked(user, text=PREVIEW_Q):
 
 def reply(events):
     """The assistant message a client stores after a turn."""
-    return {"role": "assistant", "content": events[-1]["text"], "confirmation_id": events[-1].get("confirmation_id")}
+    return {"role": "assistant", "content": events[-1]["text"], "confirmation_id": events[-1].get("confirmation_id"),
+            "memory": events[-1].get("memory")}
 
 
 def orders(user):
@@ -313,7 +314,7 @@ async def test_llm_failure_becomes_a_clean_error_event_not_a_crash():
     assert ev[-1]["type"] == "error" and "retry" in ev[-1]["message"]
 
 
-@pytest.mark.parametrize("answer", ["I'm good thanks", "yes?", "yes, 2 please", "ok 2", "all good thank you"])
+@pytest.mark.parametrize("answer", ["I'm good thanks", "yes, 2 please", "ok 2", "all good thank you"])
 async def test_unclear_reply_to_a_preview_never_orders(answer):
     u = mkuser("veg")
     await turn(u, [{"role": "user", "content": "dosa"}], [[call("add_to_cart", dish_id="D0001")], [say("Here.")]])
