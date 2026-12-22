@@ -43,6 +43,9 @@ _CANT_RX = re.compile(r"\b(?:can.?t|cannot|unable|sorry|unfortunately|couldn.?t|
 _ADDED_RX = re.compile(r"\badded\b|\bin your cart\b|\bcart (?:now|is)\b|\border is ready\b|\bpreview\b", re.IGNORECASE)
 
 
+_WILL_ADD_RX = re.compile(r"^(?!.*\b(?:if|once|when|which|know|want)\b).*\b(?:let me|i.?ll|i will|i.?m going to) (?:just |go ahead and )?add\b", re.IGNORECASE)
+
+
 def base_name(dish_name: str) -> str:
     return _SIZE_RX.sub("", dish_name)
 
@@ -83,6 +86,7 @@ class Request:
     text: str = ""
     offered: str | None = None                                       # our last reply, if it refused a dish and got no answer yet
     possible: list[frozenset[str]] = field(default_factory=list)     # named and can be ordered
+    possible_names: list[str] = field(default_factory=list)
     refused: dict[tuple[str, ...], str] = field(default_factory=dict)      # named -> the sentence that says why not
     cart: set[str] = field(default_factory=set)
     added: bool = False
@@ -127,6 +131,7 @@ class Request:
         cheapest = min((d.price_paise for d, _ in ready), default=0) + DELIVERY_FEE_PAISE
         if ready and not (limit and cheapest > limit * 100):
             self.possible.append(frozenset(phrase))
+            self.possible_names.append(" ".join(phrase))
             return
         if ready:
             d, r = min(ready, key=lambda x: x[0].price_paise)
@@ -194,6 +199,10 @@ class Request:
         return self._open()
 
     # ------------------------------------------------------------ what Genie says
+    def also_wanted(self) -> str:
+        """The other dishes of the same message, which can be ordered."""
+        return ", ".join(self.possible_names)
+
     def reason(self) -> str:
         return " ".join(self.refused.values())
 
@@ -205,7 +214,7 @@ class Request:
         """Leave out the AI's own version of the refusal, and 'added to your cart' when nothing was added."""
         if not self.waiting or "?" in sentence:
             return False
-        if not self.added and _ADDED_RX.search(sentence):
+        if not self.added and (_ADDED_RX.search(sentence) or _WILL_ADD_RX.search(sentence)):
             return True
         return bool(self.refused) and not self.names_one_of(sentence, found) and bool(_CANT_RX.search(sentence))
 

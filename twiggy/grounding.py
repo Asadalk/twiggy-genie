@@ -137,7 +137,7 @@ class SentenceGate:
 
     def _check(self, sentence: str) -> str:
         names = invented_names(sentence, self.ev)
-        if names:
+        if names or self.bad:                                # nothing after a bad sentence is shown, so it is not kept either
             self.bad += names
             return ""
         if self.leave_out and self.leave_out(sentence):     # refusals.py: code says this itself, or it is not true
@@ -153,13 +153,9 @@ class SentenceGate:
         out = ""
         while m := re.search(r"(?:(?<!\b[Rr]s)\.|[!?])\s+|\n+", self.buf):
             sentence, self.buf = self.buf[:m.end()], self.buf[m.end():]
-            blocked = bool(self.bad)
-            ok = self._check(sentence)
-            out += "" if blocked else ok
+            out += self._check(sentence)
         return out
 
     def finish(self) -> str:
         rest, self.buf = self.buf, ""
-        blocked = bool(self.bad)
-        ok = self._check(rest) if rest else ""
-        return "" if blocked else ok
+        return self._check(rest) if rest else ""

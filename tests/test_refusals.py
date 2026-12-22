@@ -141,6 +141,33 @@ async def test_a_wider_search_is_not_a_second_refusal():
     assert ev[-1]["text"].count("I can't order") == 1
 
 
+async def test_a_cut_off_draft_leaves_no_fragments():
+    """Live 2026-12-22: '1. 2. Which one would you like?' after the names in a list were rejected."""
+    lie = "Here are two alternatives: \n\n1. Truffle Pizza from Sweet Corner 85\n2. Cheese Burger\n\nWhich one would you like?"
+    u, _, ev, _ = await refused(steps=[[call("search_restaurants", dish_query="dosa")], [say(lie)], [say(lie)], [say(lie)]])
+    out = ev[-1]["text"]
+    assert "Here are two" not in out and "Which one" not in out and "The closest I found" in out and out == shown_text(ev) and cart(u) == []
+
+
+async def test_an_offer_always_names_a_dish():
+    _, _, ev, _ = await refused(steps=[[call("search_restaurants", dish_query="dosa")], [say("Would you like to try something else?")]])
+    assert "The closest I found" in ev[-1]["text"] and "Dosa" in ev[-1]["text"]
+
+
+async def test_no_promise_to_add():
+    _, _, ev, _ = await refused(steps=[[call("search_restaurants", dish_query="dosa")], [say("How about Mysore Masala Dosa? Let me add it to your cart.")]])
+    assert ev[-1]["text"].strip().endswith("How about Mysore Masala Dosa?")
+    _, _, ev, _ = await refused(steps=[[call("search_restaurants", dish_query="dosa")], [say("How about Mysore Masala Dosa? If you like it, I'll add it.")]])
+    assert ev[-1]["text"].endswith("I'll add it.")
+
+
+async def test_the_ai_is_told_to_order_the_rest():
+    _, _, _, llm = await refused(text="egg fried rice and a mysore masala dosa")
+    assert "ALSO asked for: mysore masala dosa." in llm.seen[0][0]["content"]
+    _, _, _, llm = await refused()
+    assert "ALSO asked" not in llm.seen[0][0]["content"]
+
+
 async def test_cart_changes_stay_possible():
     u, h = mkuser("nonveg", ["egg"]), []
     cart_add(u, DOSA)

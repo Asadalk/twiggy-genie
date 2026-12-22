@@ -292,6 +292,8 @@ def _system_message(user: dict, st: TurnState) -> str:
     if st.request.refused:
         limit += (f"\nCANNOT BE ORDERED. The app itself tells the user this at the top of your reply: \"{st.request.reason()}\" Do not repeat "
                   "it. Search for the closest alternatives, offer 1-2 of them by name and ask which one they want. Do not add a different dish now.")
+        if also := st.request.also_wanted():
+            limit += f" The user ALSO asked for: {also}. That can be ordered: search for it, add it and preview it as usual."
     elif st.request.offered is not None:
         limit += ("\nThe user could not have the dish they named, and you offered an alternative. Add it only if this message agrees to it "
                   "or asks for a dish.")
@@ -672,6 +674,11 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
                 continue
             final_text, finished = gate.kept, True       # bad sentences are left out
             if st.request.refused:
+                if gate.bad and not settled:                 # a draft cut off in the middle: code writes the whole reply
+                    if shown:
+                        yield {"type": "retract"}
+                    st.reasons_shown.clear()
+                    st.lead = final_text = ""
                 break                                        # the reason and an offer are added below
             if st.money.replaced and not final_text.strip() and not settled and not gate.bad:
                 final_text = _render_options(st) if st.found else render_not_found(user, st) if st.searches else NO_SUM
@@ -705,8 +712,10 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
     # G8: say why, and offer something unless Genie already did or something else was added
     if st.request.refused:
         more = [w for w in [st.new_reasons()] if w]
-        if "?" not in final_text + st.request.reason() and not st.request.added:
-            more.append("Would you like that instead?" if st.request.names_one_of(final_text, st.found) else _render_options(st))
+        offered = st.request.names_one_of(final_text, st.found)
+        asked = "?" in final_text + st.request.reason()
+        if not st.request.added and not (asked and (offered or not st.found)):
+            more.append("Would you like that instead?" if offered else _render_options(st))
         for part in more:
             part = f" {part}" if (st.lead + final_text) and not (st.lead + final_text)[-1].isspace() else part
             final_text += part
