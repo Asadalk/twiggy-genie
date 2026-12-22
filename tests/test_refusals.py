@@ -134,6 +134,13 @@ async def test_misspelled_dish_is_read_through_the_search():
     assert adds(ev) == [ASK_FIRST] and "shellfish" in ev[-1]["text"]
 
 
+async def test_a_wider_search_is_not_a_second_refusal():
+    """Eval run 23, intent 40: searching 'fried rice' for an egg fried rice added "I can't order fried rice for you"."""
+    u, h = mkuser("nonveg", ["egg"], city="Hyderabad"), []
+    ev, _ = await chat(u, h, "egg fried rice please", [[call("search_restaurants", dish_query="fried rice")], [say("Another dish?")]])
+    assert ev[-1]["text"].count("I can't order") == 1
+
+
 async def test_cart_changes_stay_possible():
     u, h = mkuser("nonveg", ["egg"]), []
     cart_add(u, DOSA)

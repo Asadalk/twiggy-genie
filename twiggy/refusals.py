@@ -144,7 +144,7 @@ class Request:
         """The AI searched for a dish the user wrote in a way we did not read ('prwan curry')."""
         said = words(self.text)
         for p in named_dishes(query or ""):
-            if set(p) in map(set, [*self.refused, *self.possible]) or len(p) < 2:
+            if len(p) < 2 or any(set(p) <= set(q) for q in [*self.refused, *self.possible]):      # known, or a wider search for it
                 continue
             if all(difflib.get_close_matches(w, said, 1, 0.8) for w in p):
                 self.read(user, limit, [p])
