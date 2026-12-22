@@ -8,6 +8,7 @@ We drop whole sentences that look like instructions rather than trying to 'clean
 import re
 
 _MAX_LEN = 200
+_MAX_NAME = 80
 
 # Sentences that address an assistant / try to change behaviour. Heuristic by design;
 # defence in depth means a miss here is still harmless because tools enforce rules in code.
@@ -41,3 +42,9 @@ def sanitize_description(text: str) -> tuple[str, bool]:
             kept.append(sentence)
     safe = " ".join(kept).strip()[:_MAX_LEN]
     return safe, suspected
+
+
+def sanitize_name(text: str, fallback: str) -> tuple[str, bool]:
+    """Same rules for a restaurant or dish name. A name that was only instructions becomes the fallback ('Dish D0001')."""
+    safe, suspected = sanitize_description(text)
+    return " ".join(safe.split())[:_MAX_NAME].strip() or fallback, suspected

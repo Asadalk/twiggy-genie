@@ -25,7 +25,7 @@ def _words(name: str) -> set[str]:
 
 def effective_veg_type(dish: Dish) -> str:
     """Tag, but fail closed if the name contradicts it (a 'veg' dish named 'Chicken ...')."""
-    words = _words(dish.name)
+    words = _words(dish.safety_text)
     if dish.veg_type == "veg":
         if any(m in words for m in _MEAT_WORDS):
             return "nonveg"
@@ -36,8 +36,8 @@ def effective_veg_type(dish: Dish) -> str:
 
 def dish_allergens(dish: Dish, profile_allergens: frozenset[str]) -> set[str]:
     """Which of the user's allergens this dish (possibly) contains."""
-    hit = (set(dish.allergens) | allergens_in_name(dish.name)) & profile_allergens
-    return hit | {a for a in unverifiable(profile_allergens) if names_unknown(dish.name, a)}
+    hit = (set(dish.allergens) | allergens_in_name(dish.safety_text)) & profile_allergens
+    return hit | {a for a in unverifiable(profile_allergens) if names_unknown(dish.safety_text, a)}
 
 
 def check_dish(profile: Profile, dish: Dish) -> Violation | None:

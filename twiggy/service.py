@@ -51,7 +51,7 @@ MAX_ITEMS_PER_ORDER = 50        # all dishes together
 def _dish(row: dict) -> Dish:
     return Dish(row["id"], row["restaurant_id"], row["name"], row["veg_type"], row["jain_friendly"],
                 row["spice_level"], tuple(row["allergens"]), row["price_paise"],
-                row["prep_minutes"], float(row["rating"]))
+                row["prep_minutes"], float(row["rating"]), row["name_raw"] or "")
 
 
 def _dish_out(d: Dish, km: float) -> DishOut:

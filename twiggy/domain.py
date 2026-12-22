@@ -16,6 +16,12 @@ class Dish:
     price_paise: int
     prep_minutes: int
     rating: float = 0.0
+    name_raw: str = ""       # the name before sanitising: only the safety rules read it, never shown
+
+    @property
+    def safety_text(self) -> str:
+        """Both names, so cleaning a name can only ever block more, never less."""
+        return f"{self.name} {self.name_raw}"
 
 
 @dataclass(frozen=True)
