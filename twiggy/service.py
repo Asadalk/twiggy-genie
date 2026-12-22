@@ -43,6 +43,7 @@ from twiggy.schemas import (
 )
 
 MAX_QTY_PER_DISH = 20
+MAX_ITEMS_PER_ORDER = 50        # all dishes together
 
 
 # ---------------------------------------------------------------- helpers
@@ -301,6 +302,8 @@ def view_cart(conn, user) -> CartView:
         warnings.append(f"{far} Remove these dishes, or add one from a nearby restaurant with replace_cart=true.")
     if warning := _allergy_warning(user):
         warnings.append(warning)
+    if (n := sum(ln.quantity for ln in lines)) > MAX_ITEMS_PER_ORDER:
+        warnings.append(f"{n} items in the cart; an order can have at most {MAX_ITEMS_PER_ORDER}.")
     for ln in lines:
         if ln.blocked_reason:
             warnings.append(f"{ln.name}: {ln.blocked_reason} Remove it (add_to_cart quantity 0, mode 'set').")
@@ -357,6 +360,11 @@ def add_to_cart(conn, user, *, dish_id, quantity=1, mode="add", replace_cart=Fal
         if new_qty > MAX_QTY_PER_DISH:
             raise ToolError("BAD_QUANTITY", f"At most {MAX_QTY_PER_DISH} of one dish per order "
                             f"(would be {new_qty}).")
+        before = existing.get(dish_id, 0)
+        total = sum(existing.values()) - before + new_qty
+        if total > MAX_ITEMS_PER_ORDER and new_qty > before:      # making an oversized cart smaller is always fine
+            raise ToolError("TOO_MANY_ITEMS", f"At most {MAX_ITEMS_PER_ORDER} items per order (would be {total}). "
+                            "Nothing was added. Lower the quantity or remove other dishes first.")
         conn.execute(
             """INSERT INTO cart_items(user_id,dish_id,qty) VALUES (%s,%s,%s)
                ON CONFLICT (user_id,dish_id) DO UPDATE SET qty=EXCLUDED.qty""", (uid, dish_id, new_qty))
@@ -391,6 +399,10 @@ def _validate_for_order(conn, user, cart, items):
         raise ToolError("ADDRESS_CITY_MISMATCH", problem)
     if not r["is_open"]:
         raise ToolError("RESTAURANT_CLOSED", f"{r['name']} is closed and cannot take orders.")
+    n = sum(it["qty"] for it in items)
+    if n > MAX_ITEMS_PER_ORDER:                              # carts filled before this limit existed
+        raise ToolError("TOO_MANY_ITEMS", f"The cart has {n} items; an order can have at most {MAX_ITEMS_PER_ORDER}. "
+                        "Remove some (add_to_cart mode 'set'), then preview again.")
     profile = profile_of(user)
     for it in items:
         v = check_dish(profile, _dish(it))

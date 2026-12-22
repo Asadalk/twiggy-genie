@@ -122,7 +122,7 @@ def build_mcp() -> FastMCP:
     ) -> CartView:
         """Add, change or remove a dish in the user's cart (one restaurant per cart). Dishes that
         violate the user's allergens or diet, or belong to a restaurant that is closed or too far
-        away to deliver, are rejected."""
+        away to deliver, are rejected. At most 20 of one dish and 50 items per order."""
         return await _run("add_to_cart", dish_id=dish_id, quantity=quantity, mode=mode,
                           replace_cart=replace_cart)
 

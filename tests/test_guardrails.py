@@ -289,3 +289,53 @@ def test_profile_saved_before_the_fix_is_protected_too():
     sql("update users set allergens='{tree_nuts}' where id=%s", u["id"])        # as stored by the old code
     u = sql("select * from users where id=%s", u["id"])[0]
     assert code_of(lambda: cart_add(u, "D1700")) == "ALLERGEN"                  # the reviewer's exact repro
+
+
+# ---- at most 50 items per order (red-team L1: 500 dishes for Rs 1,50,950 were accepted)
+def cart_of(user, *qtys):
+    ids = [d["id"] for d in sql("select id from dishes where restaurant_id='R001' order by id limit 26")]
+    for did, q in zip(ids, qtys, strict=False):
+        cart_add(user, did, q)
+    return ids
+
+
+def test_fifty_items_are_allowed_and_the_next_one_is_not():
+    u = mkuser("nonveg")
+    ids = cart_of(u, 20, 20, 10)
+    assert code_of(lambda: cart_add(u, ids[3], 1)) == "TOO_MANY_ITEMS"
+    assert code_of(lambda: cart_add(u, ids[2], 11, mode="set")) == "TOO_MANY_ITEMS"
+    assert code_of(lambda: cart_add(u, ids[2], 1)) == "TOO_MANY_ITEMS"
+    assert sum(ln.quantity for ln in call(service.view_cart, u).lines) == 50          # refused adds changed nothing
+    cart_add(u, ids[0], 19, mode="set")
+    cart_add(u, ids[3], 1)                                                            # swapping one for another works
+
+
+def test_a_new_cart_starts_counting_from_zero():
+    u = mkuser("nonveg")
+    cart_of(u, 20, 20, 10)
+    other = sql("""select d.id from dishes d join restaurants r on r.id=d.restaurant_id where r.city='Bengaluru'
+                   and r.is_open and r.id<>'R001' order by d.id limit 1""")[0]["id"]
+    assert cart_add(u, other, 20, replace_cart=True).lines[0].quantity == 20
+
+
+def test_oversized_cart_from_before_the_limit_is_blocked_but_can_be_reduced():
+    u = mkuser("nonveg")
+    ids = cart_of(u, 20, 20, 10)
+    cid = call(service.preview_order, u).confirmation_id
+    sql("insert into cart_items(user_id,dish_id,qty) values (%s,%s,20)", u["id"], ids[3])
+    assert any("at most 50" in w for w in call(service.view_cart, u).warnings)
+    assert code_of(lambda: call(service.place_order, u, confirmation_id=cid)) == "TOO_MANY_ITEMS"
+    assert code_of(lambda: call(service.preview_order, u)) == "TOO_MANY_ITEMS"
+    cart_add(u, ids[0], 15, mode="set")                                               # still 65: smaller is fine
+    cart_add(u, ids[3], 0, mode="set")
+    assert call(service.preview_order, u).confirmation_id
+
+
+def test_a_big_normal_order_above_2000_still_works_with_the_second_yes():
+    u = mkuser("nonveg")
+    cart_of(u, 20, 20, 10)
+    pv = call(service.preview_order, u)
+    assert pv.total_paise > 200_000 and pv.requires_extra_confirmation
+    assert code_of(lambda: call(service.place_order, u, confirmation_id=pv.confirmation_id)) == "NEEDS_EXTRA_CONFIRMATION"
+    o = call(service.place_order, u, confirmation_id=pv.confirmation_id, acknowledge_high_value=True)
+    assert o.status == "PLACED" and o.total_paise == pv.total_paise and sum(ln.quantity for ln in o.lines) == 50
