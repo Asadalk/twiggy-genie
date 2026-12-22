@@ -136,7 +136,8 @@ question that helps to find food. The question is arguably fine; we did not loos
 | 11 | before the fix | 35/40 |
 | 12 | F14 fixed | 40/40 |
 | 13, 14 | + rate limits, clean errors | 38/40, 40/40 |
-| 15, 16 | + F15 fixed (current code) | 39/40, 38/40 |
+| 15, 16 | + F15 fixed | 39/40, 38/40 |
+| 17 | + review items L1, L2, L4, L6, L7 (nothing aimed at F16) | 40/40 |
 
 ### Red-team findings that the eval could not see (fixed 2026-12-22, each with a test that failed before)
 | Finding | What happened | Why the eval missed it |

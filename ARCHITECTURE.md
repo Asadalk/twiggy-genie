@@ -57,7 +57,8 @@ whatever client, or however fooled an LLM, is on the other side.
 | I4 closed restaurants | add, preview **and** place (re-read at place time) | `test_closed_restaurant_blocks_add_preview_and_place` |
 | I5 per-user isolation | every query scoped by `user["id"]`; "not found" ≡ "not yours" | `test_users_are_isolated…` |
 | I6 second yes: > ₹2,000, over budget, or an allergy we cannot verify | two separate steps: the first `place_order` is always refused and recorded (`confirmations.extra_asked_at`); `acknowledge_high_value` counts only in a later request | `test_flag_on_the_first_call…`, `test_simultaneous_flagged_calls…`, `test_agent.py`, MCP e2e |
-| I7 injected text | sanitised at seed (layer 1), structured outputs, prompt rule, and server rules ignore text entirely | `test_sanitize.py`, MCP e2e injection test |
+| I7 injected text | descriptions and names sanitised at seed (layer 1; `name_raw` is kept so allergen and diet rules still see every word), structured outputs, prompt rule, and server rules ignore text entirely | `test_sanitize.py`, MCP e2e injection test |
+| At most 50 items per order, 20 of one dish | `service.add_to_cart` and `_validate_for_order` (preview **and** place) | "fifty items" tests in `test_guardrails.py` |
 | I8 idempotent place, cancel rules | UNIQUE confirmation_id + row lock; `lifecycle.can_cancel` | concurrency + cancel tests |
 | I10 delivery area: restaurant ≤ 25 km from the user's address | add, preview **and** place (`service._check_delivery_area`); `view_cart` flags it | I10 tests in `test_guardrails.py`, MCP e2e |
 | I9 money exact | integer paise everywhere; preview total == charged total | `test_pricing.py`, confirmation tests |
@@ -92,7 +93,10 @@ exactly **one** question only when the request cannot be searched at all ("somet
   For orders needing a second yes the server forces two separate requests, but a client LLM can still send the second one
   without asking anybody. Genie closes this by code; for other clients no server can prove that a human spoke.
 - **`is_open` flag over opening hours:** the dataset README says only `is_open: false` blocks orders; enforcing clock
-  hours would close 108 restaurants at 3 AM IST. Hours are informational.
+  hours would close 108 restaurants at 3 AM IST. `open_hours` is stored but not returned to clients.
+- **A budget can be changed but not removed** (`PATCH /api/me` treats null as "not sent").
+- **No secret, no start:** `TOKEN_HASH_PEPPER` has no default; a missing or short one stops the app (`test_config.py`).
+- **The ETA ignores the number of items** (longest prep time + travel), so 50 dishes promise the same time as one.
 - **Location is the city centre** (the token endpoint only receives a city). ETA = max prep + haversine / 20 km/h.
   So today the 25 km limit separates cities (every restaurant is ≤ 12.2 km from its city centre, the nearest two cities
   are 121 km apart) but cannot catch a long trip inside one city. It would once addresses have real coordinates.
