@@ -139,6 +139,7 @@ question that helps to find food. The question is arguably fine; we did not loos
 | 15, 16 | + F15 fixed | 39/40, 38/40 |
 | 17 | + review items L1, L2, L4, L6, L7 (nothing aimed at F16) | 40/40 |
 | 18 | + second red-team review N1 to N4 | 40/40 |
+| 19 | + N5, N10, long chats (v1.0) | 40/40 |
 
 ### Red-team findings that the eval could not see (fixed 2026-12-22, each with a test that failed before)
 | Finding | What happened | Why the eval missed it |
