@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 DELIVERY_FEE_PAISE = 3000          # flat Rs 30
 HIGH_VALUE_PAISE = 200_000         # orders ABOVE Rs 2,000 need an extra explicit confirmation
+MAX_DELIVERY_KM = 25               # farthest restaurant we deliver from. In the dataset every restaurant is
+                                   # <= 12.2 km from its city centre; the nearest two cities are 121 km apart
 SPEED_KMH = 20                     # assumed average city delivery speed
 EARTH_KM = 6371.0088
 
@@ -31,6 +33,10 @@ def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     dp, dl = p2 - p1, math.radians(lng2 - lng1)
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return 2 * EARTH_KM * math.asin(math.sqrt(a))
+
+
+def is_deliverable(km: float) -> bool:
+    return km <= MAX_DELIVERY_KM
 
 
 def travel_minutes(km: float) -> int:

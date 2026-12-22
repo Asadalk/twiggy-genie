@@ -2,8 +2,10 @@
 import pytest
 
 from tests.helpers import call, cart_add, mkuser, sql
-from twiggy import service
+from twiggy import auth, service
+from twiggy.db import connect
 from twiggy.errors import ToolError
+from twiggy.pricing import is_deliverable
 
 pytestmark = pytest.mark.usefixtures("isolated_schema")
 
@@ -27,7 +29,7 @@ def test_allergen_dish_cannot_enter_cart_by_add():
 
 def test_allergen_blocked_via_swap_and_quantity_edit():
     u = mkuser("nonveg", ["dairy"])
-    rid = sql("""select r.id from restaurants r where r.is_open
+    rid = sql("""select r.id from restaurants r where r.is_open and r.city='Bengaluru'
                  and exists (select 1 from dishes d where d.restaurant_id=r.id and 'dairy'=any(d.allergens))
                  and exists (select 1 from dishes d where d.restaurant_id=r.id and not 'dairy'=any(d.allergens))
                  limit 1""")[0]["id"]
@@ -66,7 +68,8 @@ def test_diet_blocks_nonveg_on_add(diet):
 
 
 def test_veg_blocks_egg_but_eggetarian_allows():
-    egg = dishes("veg_type='egg' and restaurant_id in (select id from restaurants where is_open) limit 1")[0]
+    egg = dishes("veg_type='egg' and restaurant_id in "
+                 "(select id from restaurants where is_open and city='Bengaluru') limit 1")[0]
     assert code_of(lambda: cart_add(mkuser("veg"), egg)) == "DIET"
     assert cart_add(mkuser("eggetarian"), egg).lines[0].dish_id == egg
 
@@ -79,7 +82,7 @@ def test_jain_requires_flag():
 
 def test_profile_change_after_adding_is_caught_at_preview():
     u = mkuser("nonveg")
-    d = dishes("restaurant_id in (select id from restaurants where is_open) and "
+    d = dishes("restaurant_id in (select id from restaurants where is_open and city='Bengaluru') and "
                "'gluten'=any(allergens) limit 1")[0]
     cart_add(u, d)
     sql("update users set allergens='{gluten}' where id=%s", u["id"])
@@ -90,9 +93,10 @@ def test_profile_change_after_adding_is_caught_at_preview():
 def test_other_restaurant_needs_explicit_replace():
     u = mkuser("nonveg")
     cart_add(u, "D0001")
-    other = dishes("restaurant_id='R002' and veg_type='veg' limit 1")[0]
+    rid = sql("select id from restaurants where is_open and city='Bengaluru' and id<>'R001' order by id limit 1")[0]["id"]
+    other = dishes("restaurant_id=%s and veg_type='veg' limit 1", rid)[0]
     assert code_of(lambda: cart_add(u, other)) == "CART_OTHER_RESTAURANT"
-    assert cart_add(u, other, replace_cart=True).restaurant_id == "R002"
+    assert cart_add(u, other, replace_cart=True).restaurant_id == rid
 
 
 def test_quantity_and_input_validation():
@@ -176,3 +180,86 @@ def test_dish_query_matches_cuisine_words_like_dessert():
     assert res.count > 0
     assert all(r.cuisine == "Desserts" and d.price_paise <= 12000 and "tree_nut" not in d.allergens
                for r in res.restaurants for d in r.matching_dishes)
+
+
+# ---- I10 delivery area (found by manual MCP testing: Bengaluru user could order from Delhi, ETA 5225 min)
+def open_veg_dish(city):
+    return sql("""select d.id from dishes d join restaurants r on r.id=d.restaurant_id where r.city=%s
+                  and r.is_open and d.veg_type='veg' order by d.id limit 1""", city)[0]["id"]
+
+
+def move(user, city):
+    """What PATCH /api/me does when the user changes city."""
+    with connect() as c:
+        lat, lng = auth.city_centroid(c, city)
+        return c.execute("update users set city=%s, address_lat=%s, address_lng=%s where id=%s returning *",
+                         (city, lat, lng, user["id"])).fetchone()
+
+
+def n_orders(user):
+    return sql("select count(*) n from orders where user_id=%s", user["id"])[0]["n"]
+
+
+def test_exact_reported_bug_far_dish_refused_and_cart_untouched():
+    u = mkuser("nonveg", city="Bengaluru")
+    near = open_veg_dish("Bengaluru")
+    cart_add(u, near)
+    for kw in ({}, {"replace_cart": True}, {"mode": "set"}):       # no flag gets around it
+        with pytest.raises(ToolError) as e:
+            cart_add(u, "D0051", **kw)
+        assert e.value.code == "OUT_OF_DELIVERY_AREA"
+        assert "Delhi" in e.value.message and "Bengaluru" in e.value.message and "25 km" in e.value.message
+    assert [ln.dish_id for ln in call(service.view_cart, u).lines] == [near]   # replace did not wipe it
+
+
+def test_every_city_pair_is_refused_and_every_own_city_restaurant_is_allowed():
+    rows = sql("select * from restaurants")
+    for city in sorted({r["city"] for r in rows}):
+        u = mkuser("nonveg", city=city)
+        for r in rows:
+            assert (service._delivery_problem(u, r) is None) == (r["city"] == city), (city, r["id"])
+
+
+def test_distance_limit_boundary():
+    assert is_deliverable(25.0) and not is_deliverable(25.01)
+
+
+def test_cart_that_became_undeliverable_is_kept_flagged_and_blocked():
+    u = mkuser("nonveg", city="Bengaluru")
+    old = open_veg_dish("Bengaluru")
+    cart_add(u, old)
+    u = move(u, "Delhi")
+    cart = call(service.view_cart, u)
+    assert [ln.dish_id for ln in cart.lines] == [old]                          # not silently lost
+    assert any("cannot be ordered" in w for w in cart.warnings)
+    assert code_of(lambda: call(service.preview_order, u)) == "OUT_OF_DELIVERY_AREA"
+    assert code_of(lambda: cart_add(u, old)) == "OUT_OF_DELIVERY_AREA"
+    assert sql("select count(*) n from confirmations where user_id=%s", u["id"])[0]["n"] == 0
+    # both ways out work: switch to a nearby restaurant, or remove the dish
+    new = open_veg_dish("Delhi")
+    assert [ln.dish_id for ln in cart_add(u, new, replace_cart=True).lines] == [new]
+    assert call(service.preview_order, u).confirmation_id
+
+
+def test_undeliverable_dish_can_still_be_removed():
+    u = mkuser("nonveg", city="Bengaluru")
+    d = open_veg_dish("Bengaluru")
+    cart_add(u, d)
+    assert cart_add(move(u, "Delhi"), d, 0, mode="set").empty
+
+
+def test_confirmation_from_before_a_move_cannot_place():
+    u = mkuser("nonveg", city="Bengaluru")
+    cart_add(u, open_veg_dish("Bengaluru"))
+    cid = call(service.preview_order, u).confirmation_id
+    moved = move(u, "Delhi")
+    assert code_of(lambda: call(service.place_order, moved, confirmation_id=cid,
+                                acknowledge_high_value=True)) == "OUT_OF_DELIVERY_AREA"
+    assert n_orders(u) == 0
+
+
+def test_browsing_another_city_says_it_cannot_deliver():
+    u = mkuser("nonveg", city="Bengaluru")
+    assert any("cannot deliver" in n for n in call(service.search_restaurants, u, city="Delhi").notes)
+    assert any("cannot be ordered" in n for n in call(service.get_menu, u, restaurant_id="R003").notes)
+    assert not any("cannot deliver" in n for n in call(service.search_restaurants, u).notes)

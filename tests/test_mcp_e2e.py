@@ -186,3 +186,25 @@ def test_chat_endpoint_streams_events_and_requires_auth(base_url, monkeypatch):
     assert events[-1]["text"] == "Hello from Genie"
     # the latest-order endpoint answers 404 cleanly for a user with no orders
     assert httpx.get(f"{base_url}/api/orders/latest", headers={"Authorization": f"Bearer {tok}"}).status_code == 404
+
+
+async def test_out_of_area_dish_refused_over_mcp_even_after_a_profile_move(base_url):
+    tok = token(base_url, city="Bengaluru", diet="nonveg")
+    async with session(base_url, tok) as s:
+        err, text = await call(s, "add_to_cart", dish_id="D0051")         # R003, Delhi: the reported bug
+        assert err and "OUT_OF_DELIVERY_AREA" in text and "Delhi" in text
+        _, cart = await call(s, "view_cart")
+        assert cart["empty"]
+        # fill a valid cart, preview it, then move city over REST: the old confirmation must be useless
+        err, _ = await call(s, "add_to_cart", dish_id="D0001")
+        assert not err
+        err, pv = await call(s, "preview_order")
+        assert not err
+        async with httpx.AsyncClient() as http:
+            r = await http.patch(f"{base_url}/api/me", headers={"Authorization": f"Bearer {tok}"},
+                                 json={"city": "Delhi"})
+        assert r.status_code == 200
+        err, text = await call(s, "preview_order")
+        assert err and "OUT_OF_DELIVERY_AREA" in text
+        err, text = await call(s, "place_order", confirmation_id=pv["confirmation_id"])
+        assert err and "OUT_OF_DELIVERY_AREA" in text

@@ -3,7 +3,8 @@
 The REST API, the MCP tools and the Genie agent all call these functions with an authenticated
 `user` row, so every safety rule here holds no matter which client (or how fooled an LLM) is on
 the other side. Rules enforced here: I1 confirmation, I2 allergens, I3 diet, I4 closed restaurants,
-I5 per-user isolation, I6 >Rs2000 extra confirm, I8 idempotent/cancel rules, I9 integer money.
+I5 per-user isolation, I6 >Rs2000 extra confirm, I8 idempotent/cancel rules, I9 integer money,
+I10 delivery area (max distance).
 """
 import hashlib
 import json
@@ -17,7 +18,15 @@ from twiggy.domain import Dish
 from twiggy.errors import ToolError
 from twiggy.lifecycle import can_cancel, derive_status
 from twiggy.money import fmt
-from twiggy.pricing import compute_totals, eta_minutes, haversine_km, is_high_value, travel_minutes
+from twiggy.pricing import (
+    MAX_DELIVERY_KM,
+    compute_totals,
+    eta_minutes,
+    haversine_km,
+    is_deliverable,
+    is_high_value,
+    travel_minutes,
+)
 from twiggy.rules import check_dish, effective_veg_type, unverifiable_allergens
 from twiggy.schemas import (
     CartLine,
@@ -56,6 +65,21 @@ def _km(user_or_loc, r: dict) -> float:
 
 def _user_loc(user: dict) -> tuple[float, float]:
     return user["address_lat"], user["address_lng"]
+
+
+def _delivery_problem(user: dict, r: dict) -> str | None:
+    """I10: why this restaurant cannot deliver to the user's address, or None if it can."""
+    km = _km(_user_loc(user), r)
+    if is_deliverable(km):
+        return None
+    return (f"{r['name']} is in {r['city']}, {km:.0f} km from the user's address in {user['city']}; "
+            f"the delivery limit is {MAX_DELIVERY_KM} km, so it cannot be ordered.")
+
+
+def _check_delivery_area(user: dict, r: dict, hint: str) -> None:
+    problem = _delivery_problem(user, r)
+    if problem:
+        raise ToolError("OUT_OF_DELIVERY_AREA", f"{problem} {hint}", restaurant_id=r["id"])
 
 
 def _restaurant_out(r: dict, km: float, dishes: list[DishOut] | None = None) -> RestaurantOut:
@@ -120,6 +144,9 @@ def search_restaurants(conn, user, *, city=None, name=None, cuisine=None, veg_on
     if rows[0]["city"].lower() != user["city"].lower():
         loc = (sum(r["lat"] for r in rows) / len(rows), sum(r["lng"] for r in rows) / len(rows))
         notes.append(f"Searching {rows[0]['city']}, not the user's city; ETAs measured from its centre.")
+        if any(_delivery_problem(user, r) for r in rows):
+            notes.append(f"Browsing only: restaurants more than {MAX_DELIVERY_KM} km from the user's address in "
+                         f"{user['city']} cannot deliver to them, and add_to_cart will refuse their dishes.")
     if name:
         wanted = name.strip().lower()
         matched = [r for r in rows if wanted in r["name"].lower()]
@@ -199,6 +226,9 @@ def get_menu(conn, user, *, restaurant_id, veg_only=False, query=None, max_price
     notes = []
     if not r["is_open"]:
         notes.append("This restaurant is closed right now and cannot take orders.")
+    far = _delivery_problem(user, r)
+    if far:
+        notes.append(far)
     if len(safe) < len(dishes):
         notes.append(f"{len(dishes) - len(safe)} dishes are hidden because they conflict with the "
                      "user's diet or allergens; they cannot be ordered.")
@@ -241,6 +271,9 @@ def view_cart(conn, user) -> CartView:
     warnings = []
     if not r["is_open"]:
         warnings.append(f"{r['name']} is closed; this cart cannot be ordered.")
+    far = _delivery_problem(user, r)
+    if far:
+        warnings.append(f"{far} Remove these dishes, or add one from a nearby restaurant with replace_cart=true.")
     for ln in lines:
         if ln.blocked_reason:
             warnings.append(f"{ln.name}: {ln.blocked_reason} Remove it (add_to_cart quantity 0, mode 'set').")
@@ -280,6 +313,8 @@ def add_to_cart(conn, user, *, dish_id, quantity=1, mode="add", replace_cart=Fal
         if v:
             raise ToolError(v.code, v.message, dish_id=dish_id)
         r = _get_restaurant(conn, dish.restaurant_id)
+        _check_delivery_area(user, r, f"Pick a dish from a restaurant in {user['city']} "
+                             "(search_restaurants searches there by default).")     # I10 at add time
         if not r["is_open"]:                              # I4 at add time
             raise ToolError("RESTAURANT_CLOSED", f"{r['name']} is closed and cannot take orders. "
                             "Pick a dish from an open restaurant.")
@@ -314,10 +349,12 @@ def _cart_hash(restaurant_id: str, lines: list[CartLine]) -> str:
 
 
 def _validate_for_order(conn, user, cart, items):
-    """Re-run EVERY safety check on the live cart (called at preview AND at place: I2,I3,I4)."""
+    """Re-run EVERY safety check on the live cart (called at preview AND at place: I2,I3,I4,I10)."""
     if not cart or not items:
         raise ToolError("CART_EMPTY", "The cart is empty. Add dishes with add_to_cart first.")
     r = _get_restaurant(conn, cart["restaurant_id"])
+    _check_delivery_area(user, r, f"Replace the cart: add a dish from a restaurant in {user['city']} "
+                         "with replace_cart=true, then preview again.")
     if not r["is_open"]:
         raise ToolError("RESTAURANT_CLOSED", f"{r['name']} is closed and cannot take orders.")
     profile = profile_of(user)
