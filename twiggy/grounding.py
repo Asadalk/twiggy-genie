@@ -131,14 +131,16 @@ def invented_names(sentence: str, ev: Evidence) -> list[str]:
 class SentenceGate:
     """Holds streamed text until a sentence is complete and checked, so an invented name is never shown."""
 
-    def __init__(self, ev: Evidence):
-        self.ev, self.buf, self.kept, self.bad = ev, "", "", []
+    def __init__(self, ev: Evidence, money=None):
+        self.ev, self.money, self.buf, self.kept, self.bad = ev, money, "", "", []
 
     def _check(self, sentence: str) -> str:
         names = invented_names(sentence, self.ev)
         if names:
             self.bad += names
             return ""
+        if self.money:                                      # sums.py: totals and "fits your limit" come from code
+            sentence = self.money.checked(sentence)
         self.kept += sentence
         return sentence
 
@@ -146,7 +148,7 @@ class SentenceGate:
         """Returns the text that may be shown now. After the first bad sentence nothing more is released."""
         self.buf += delta
         out = ""
-        while m := re.search(r"[.!?]\s+|\n+", self.buf):
+        while m := re.search(r"(?:(?<!\b[Rr]s)\.|[!?])\s+|\n+", self.buf):
             sentence, self.buf = self.buf[:m.end()], self.buf[m.end():]
             blocked = bool(self.bad)
             ok = self._check(sentence)

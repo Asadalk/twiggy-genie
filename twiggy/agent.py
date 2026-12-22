@@ -17,6 +17,7 @@ What CODE decides (the LLM cannot override these):
       failure cannot lose a "no". A plain "no"/"cancel" is also answered by code.
   G6  Allergies and diet that the user states in the chat are read by code (twiggy.restrictions) and handed to the
       service layer with every tool call, on top of the profile. They can only make it stricter.
+  G7  The AI may repeat a tool's price, but totals and "fits your limit" are calculated by code (twiggy.sums).
 Server-side guardrails (allergen/diet/closed/budget) apply underneath regardless of any of this.
 """
 import json
@@ -39,6 +40,7 @@ from twiggy.memory import clean as clean_memory
 from twiggy.memory import said_so_far
 from twiggy.restrictions import Rules, chat_rules, named, tighten
 from twiggy.spending import extract_limit_rupees, said_by_user
+from twiggy.sums import NO_SUM, Money, amounts
 
 MAX_STEPS = 9
 MAX_SEARCHES = 5              # per user message; then Genie must use what it found or say there is no such dish
@@ -84,6 +86,8 @@ WHEN TO ASK vs ACT
 - ONLY mention dishes, restaurants and prices that appeared in a tool result in this conversation.
   Never invent any. If you have not searched yet, search first. This is checked: a reply naming anything else
   is rejected. Before offering an alternative ("would you like ... instead?"), search for it.
+- Never add up prices, state a total, or say that something fits a limit or budget: the app calculates and writes that
+  itself. Name the dish and its price only.
 - If two or three searches find nothing suitable, stop and say plainly that there is no such dish.
 - The profile budget is only a default hint. If the user explicitly asks for something that costs more
   (e.g. "10 biryanis for the office"), do what they ask: add it and preview; the server will require an
@@ -169,6 +173,7 @@ class TurnState:
     usage: dict = field(default_factory=lambda: {"prompt": 0, "completion": 0, "llm_calls": 0})
     tool_calls: int = 0
     evidence: Evidence = field(default_factory=Evidence)
+    money: Money = field(default_factory=Money)              # what the AI may say about money (G7)
     searches: list[dict] = field(default_factory=list)       # filters of each search made this turn
     found: dict = field(default_factory=dict)                # dish id -> (dish, restaurant name) returned this turn
     searches_refused: int = 0
@@ -298,7 +303,7 @@ async def _exec_tool(user: dict, st: TurnState, name: str, args: dict) -> tuple[
         args.pop("acknowledge_high_value", None)
     given = args.get("max_total_rupees")
     if name == "preview_order" and not st.limit_rupees and isinstance(given, int) and said_by_user(given, st.user_text):
-        st.limit_rupees = given           # the LLM saw a limit we missed: it cannot drop it again after a refusal
+        st.limit_rupees = st.money.limit_rupees = given           # the LLM saw a limit we missed: it cannot drop it again after a refusal
     if name == "preview_order" and st.limit_rupees:
         # the user's own stated limit always applies; the LLM may only make it stricter
         args["max_total_rupees"] = min(st.limit_rupees, given) if isinstance(given, int) and given > 0 \
@@ -394,13 +399,15 @@ async def _call_and_emit(user, st, call_id: str, name: str, args: dict, out: lis
     ms = int((time.perf_counter() - t1) * 1000)
     out.append((ok, payload, code))
     st.evidence.add_payload(payload)
+    if ok:
+        st.money.add_payload(payload, name)
     if ok and name == "search_restaurants":
         st.found |= {d["id"]: (d, x["name"]) for x in payload["restaurants"] if x["deliverable"]
                      for d in x["matching_dishes"]}
     if ok and name == "get_menu" and payload["restaurant"]["deliverable"]:
         st.found |= {d["id"]: (d, payload["restaurant"]["name"]) for d in payload["dishes"]}
     if ok and name == "preview_order":
-        st.preview_shown = True
+        st.preview_shown = st.money.card_shown = True
         st.preview_data = payload
         st.asked_about = payload["confirmation_id"]
         yield {"type": "preview", "data": payload}
@@ -539,15 +546,18 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         return
 
     st.evidence.add_payload(st.cart_summary)
+    st.money = Money(st.limit_rupees, user["budget_paise"], cart=st.cart_summary, dishes=st.found)
+    st.money.add_payload(st.cart_summary, "view_cart")
     for m in hist:                       # the user's own words, and earlier replies (already checked when sent)
         st.evidence.add_text(m["content"])
+        (st.money.asked if m["role"] == "user" else st.money.known).update(amounts(m["content"]))
     messages = [{"role": "system", "content": _system_message(user, st)},
                 *_for_llm(hist, st.said)]
     tools = await llm_tools()
     asked_for_food = await anyio.to_thread.run_sync(lambda: mentions_food(hist[-1]["content"]))
     final_text, finished, rewrites = "", False, 0
     for _step in range(MAX_STEPS):
-        text, calls, shown, gate = "", [], False, SentenceGate(st.evidence)
+        text, calls, shown, gate = "", [], False, SentenceGate(st.evidence, st.money)
         st.usage["llm_calls"] += 1
         try:
             async for kind, val in llm.stream(messages, tools):
@@ -573,6 +583,8 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
             empty = not text.strip() and not settled
             if (gate.bad or unsearched or empty) and rewrites < MAX_REWRITES and not st.preview_shown:
                 rewrites += 1
+                st.money.said.clear()
+                st.money.replaced = False
                 if shown:
                     yield {"type": "retract"}            # the page removes the unfinished reply
                 why = (f"it named {', '.join(gate.bad)}, which no tool returned. Name only dishes and restaurants from tool "
@@ -583,6 +595,9 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
                              {"role": "system", "content": f"Your reply was NOT shown to the user, because {why}."}]
                 continue
             final_text, finished = gate.kept, True       # bad sentences are left out
+            if st.money.replaced and not final_text.strip() and not settled and not gate.bad:
+                final_text = _render_options(st) if st.found else NO_SUM
+                yield {"type": "token", "text": final_text}
             if (gate.bad or (empty and st.searches)) and not settled:
                 extra = _render_options(st) if st.found else render_not_found(user, st)
                 final_text = f"{final_text.strip()} {extra}".strip()
