@@ -159,14 +159,14 @@ def update_me(patch: ProfilePatch, user: CurrentUser) -> dict:
 
 @router.get("/cart")
 def cart(user: CurrentUser) -> dict:
-    return tools.call_tool(user, "view_cart", {}).model_dump(mode="json")
+    return tools.call_tool(user, "view_cart", {}, audit=False).model_dump(mode="json")
 
 
 @router.get("/orders/{order_id}")
 def order(order_id: str, user: CurrentUser) -> dict:
     try:
         args = {} if order_id == "latest" else {"order_id": order_id}
-        return tools.call_tool(user, "track_order", args).model_dump(mode="json")
+        return tools.call_tool(user, "track_order", args, audit=False).model_dump(mode="json")
     except ToolError as e:
         raise _err(e, 404) from None
 

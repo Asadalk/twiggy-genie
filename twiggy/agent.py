@@ -6,7 +6,7 @@ What CODE decides (the LLM cannot override these):
       unused confirmation created before this request began) and our last message ended with its
       question, (b) the user's latest message is a clear "yes", and (c) the confirmation_id used is that pending one (the LLM's value is ignored).
   G2  acknowledge_high_value (orders > Rs 2,000 / over budget) is set by the runtime only if the
-      PREVIOUS turn asked the second confirmation and the user answered yes. It is hidden from
+      PREVIOUS message asked the second question (state kept on the confirmation row) and the user answered yes. It is hidden from
       the LLM's tool schema entirely.
   G3  After a preview, the reply always ends with a question; the preview card comes from the
       server's numbers, not from LLM prose.
@@ -204,14 +204,12 @@ def _load_state(user: dict) -> TurnState:
     with connect() as c:
         st.started_at = c.execute("SELECT now() n").fetchone()["n"]
         row = c.execute(
-            """SELECT id FROM confirmations WHERE user_id=%s AND used_at IS NULL AND expires_at>now()
+            """SELECT id, extra_asked_at FROM confirmations WHERE user_id=%s AND used_at IS NULL AND expires_at>now()
                AND created_at < %s ORDER BY created_at DESC LIMIT 1""",
             (user["id"], st.started_at)).fetchone()
         st.pending_confirmation_id = row["id"] if row else None
-        last = c.execute("SELECT tool, error_code FROM tool_audit WHERE user_id=%s AND created_at < %s "
-                         "ORDER BY id DESC LIMIT 1", (user["id"], st.started_at)).fetchone()
-        st.second_confirm_pending = bool(last and last["tool"] == "place_order"
-                                         and last["error_code"] == "NEEDS_EXTRA_CONFIRMATION")
+        # stored on the confirmation itself: nothing else the page does in between can lose it
+        st.second_confirm_pending = bool(row and row["extra_asked_at"])
         cart = service.view_cart(c, user)
     st.cart_summary = cart.model_dump(mode="json")
     return st
@@ -309,10 +307,11 @@ def render_order(o: dict) -> str:
             f"{o['status']}, arriving in about {o['eta_minutes']} min. Ask me to track it anytime.")
 
 
-def _asked_to_confirm(hist: list[dict]) -> bool:
-    """Did our previous message END with the preview question or the second question?"""
+def _order_question(hist: list[dict]) -> str | None:
+    """Which order question did our previous message END with (preview, second, or none)?"""
     prev = next((m for m in reversed(hist[:-1]) if m["role"] == "assistant"), None)
-    return bool(prev and prev["content"].rstrip().endswith((PREVIEW_QUESTION, SECOND_QUESTION)))
+    end = prev["content"].rstrip() if prev else ""
+    return next((q for q in (PREVIEW_QUESTION, SECOND_QUESTION) if end.endswith(q)), None)
 
 
 async def _call_and_emit(user, st, call_id: str, name: str, args: dict, out: list) -> AsyncIterator[dict]:
@@ -356,7 +355,9 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         return
     st = await anyio.to_thread.run_sync(lambda: _load_state(user))
     st.latest_user_affirmative = is_affirmative(hist[-1]["content"])
-    st.asked_to_confirm = _asked_to_confirm(hist)
+    question = _order_question(hist)
+    st.asked_to_confirm = question is not None
+    st.second_confirm_pending = st.second_confirm_pending and question == SECOND_QUESTION
     st.limit_rupees = extract_limit_rupees(hist)
 
     # Deterministic fast path: a plain "yes" to a pending preview places the order. No LLM involved,

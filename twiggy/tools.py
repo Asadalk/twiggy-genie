@@ -31,8 +31,9 @@ def execute(conn, user: dict, fn, args: dict):
     return res
 
 
-def run_tool(user: dict, tool: str, fn, args: dict):
-    """Execute one tool call for an authenticated user. Raises ToolError on any block."""
+def run_tool(user: dict, tool: str, fn, args: dict, *, audit: bool = True):
+    """Execute one tool call for an authenticated user. Raises ToolError on any block.
+    audit=False is only for the web page refreshing its own panels (it polls every 4 s)."""
     t0 = time.perf_counter()
     err: ToolError | None = None
     res = None
@@ -42,10 +43,11 @@ def run_tool(user: dict, tool: str, fn, args: dict):
         except ToolError as e:
             err = e
         ms = int((time.perf_counter() - t0) * 1000)
-        conn.execute(
-            "INSERT INTO tool_audit(user_id,tool,args,ok,error_code,ms) VALUES (%s,%s,%s,%s,%s,%s)",
-            (user["id"], tool, json.dumps(args, default=str), err is None,
-             err.code if err else None, ms))
+        if audit:
+            conn.execute(
+                "INSERT INTO tool_audit(user_id,tool,args,ok,error_code,ms) VALUES (%s,%s,%s,%s,%s,%s)",
+                (user["id"], tool, json.dumps(args, default=str), err is None,
+                 err.code if err else None, ms))
     log.info(json.dumps({"event": "tool_call", "tool": tool, "user": str(user["id"])[:8],
                          "ok": err is None, "error": err.code if err else None, "ms": ms}))
     if err:
@@ -66,8 +68,8 @@ REGISTRY = {
 }
 
 
-def call_tool(user: dict, name: str, args: dict):
+def call_tool(user: dict, name: str, args: dict, *, audit: bool = True):
     """Call a tool by name (used by Genie). Unknown names are a ToolError, not a crash."""
     if name not in REGISTRY:
         raise ToolError("UNKNOWN_TOOL", f"No tool '{name}'. Tools: {sorted(REGISTRY)}.")
-    return run_tool(user, name, REGISTRY[name], args)
+    return run_tool(user, name, REGISTRY[name], args, audit=audit)

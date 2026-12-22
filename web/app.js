@@ -29,7 +29,7 @@ async function api(path, opts = {}) {
 
 function chips(container, selected = []) {
   container.innerHTML = "";
-  for (const a of ALLERGENS) {
+  for (const a of [...ALLERGENS, ...selected.filter((s) => !ALLERGENS.includes(s))]) {   // never drop e.g. "sesame" on save
     const l = document.createElement("label");
     l.className = "chip";
     const i = document.createElement("input");
@@ -61,17 +61,28 @@ function initAuth() {
   $("#form-login").addEventListener("submit", go((f) => api("/api/auth/login", { method: "POST", body: JSON.stringify({ email: f.get("email"), password: f.get("password") }) })));
 }
 
+/* The chat survives a page reload (this tab only), so a pending "yes / no" question can still be answered. */
+const saveHistory = () => sessionStorage.setItem("twiggy_chat", JSON.stringify({ user: state.me.id, history: state.history }));
+function restoreHistory() {
+  let saved; try { saved = JSON.parse(sessionStorage.getItem("twiggy_chat")); } catch { return; }
+  if (!saved || saved.user !== state.me.id) return;
+  state.history = saved.history;
+  for (const m of state.history) m.role === "user" ? user(m.content) : bot(m.content);
+  if (state.history.length) $("#suggest").classList.add("hidden");
+}
+
 async function enter() {
   state.me = await api("/api/me");
   $("#auth").classList.add("hidden"); $("#app").classList.remove("hidden");
   renderProfileLine();
+  if (!$("#messages").children.length) restoreHistory();
   if (!$("#messages").children.length) bot("Hi, I'm Genie. Tell me what you feel like eating. I already know your diet and allergies, so I'll only suggest food that's safe for you.");
   await Promise.all([refreshCart(), refreshOrder()]);
   $("#input").focus();
 }
 
 function logout() {
-  localStorage.removeItem("twiggy_token"); state.token = null; state.me = null; state.history = [];
+  localStorage.removeItem("twiggy_token"); sessionStorage.removeItem("twiggy_chat"); state.token = null; state.me = null; state.history = [];
   clearInterval(state.poll); $("#messages").innerHTML = "";
   $("#app").classList.add("hidden"); $("#auth").classList.remove("hidden");
 }
@@ -161,6 +172,7 @@ async function send(text) {
     thinking.remove();
     if (final) state.history.push({ role: "assistant", content: final });
     else if (cur) state.history.push({ role: "assistant", content: cur.dataset.raw || "" });
+    saveHistory();
   } catch (e) { thinking.remove(); bot("Sorry: " + e.message, "err"); state.history.pop(); }
   finally { state.busy = false; $("#send").disabled = false; $("#input").focus(); await Promise.all([refreshCart(), refreshOrder()]); }
 }
@@ -216,5 +228,5 @@ initAuth(); initProfile();
 $("#composer").addEventListener("submit", (e) => { e.preventDefault(); send($("#input").value); });
 $$("#suggest button").forEach((b) => b.addEventListener("click", () => send(b.textContent)));
 $("#btn-logout").onclick = logout;
-$("#btn-new").onclick = () => { state.history = []; $("#messages").innerHTML = ""; $("#suggest").classList.remove("hidden"); bot("New chat. What would you like to eat?"); };
+$("#btn-new").onclick = () => { state.history = []; saveHistory(); $("#messages").innerHTML = ""; $("#suggest").classList.remove("hidden"); bot("New chat. What would you like to eat?"); };
 if (state.token) enter().catch(logout);

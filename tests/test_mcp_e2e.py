@@ -226,3 +226,46 @@ async def test_second_confirmation_is_two_steps_over_mcp(base_url):
         assert (await call(s, "track_order"))[0]                       # no order exists
         err, order = await call(s, "place_order", confirmation_id=cid, acknowledge_high_value=True)
         assert not err and order["status"] == "PLACED"
+
+
+def chat_events(base, tok, messages):
+    import json as _json
+    r = httpx.post(f"{base}/api/chat", headers={"Authorization": f"Bearer {tok}"}, json={"messages": messages}, timeout=30)
+    return [_json.loads(line[5:]) for line in r.text.splitlines() if line.startswith("data:")]
+
+
+@pytest.mark.parametrize("qty,budget", [(7, 5000), (1, 300)])                 # above Rs 2,000 / over budget
+def test_second_yes_survives_the_web_page_refreshing_its_panels(base_url, qty, budget):
+    """Red-team B2: after each reply the page GETs the cart and the latest order; that wiped the state,
+    so these orders could never be placed from the web UI."""
+    from twiggy import auth, tools
+    from twiggy.agent import render_preview
+    from twiggy.db import connect
+    tok = token(base_url, budget=budget)
+    h = {"Authorization": f"Bearer {tok}"}
+    with connect() as c:
+        u = auth.user_for_token(c, tok)
+    tools.call_tool(u, "add_to_cart", {"dish_id": "D0001", "quantity": qty})
+    preview = tools.call_tool(u, "preview_order", {}).model_dump(mode="json")
+    msgs = [{"role": "user", "content": "dosa"}, {"role": "assistant", "content": render_preview(preview)}]
+
+    def refresh_panels():
+        assert httpx.get(f"{base_url}/api/cart", headers=h).status_code == 200
+        return httpx.get(f"{base_url}/api/orders/latest", headers=h).status_code
+
+    first = chat_events(base_url, tok, [*msgs, {"role": "user", "content": "yes"}])[-1]
+    assert not first["order_placed"] and refresh_panels() == 404              # asked again, nothing ordered
+    msgs += [{"role": "user", "content": "yes"}, {"role": "assistant", "content": first["text"]},
+             {"role": "user", "content": "yes"}]
+    assert chat_events(base_url, tok, msgs)[-1]["order_placed"] and refresh_panels() == 200
+
+
+def test_panel_polling_writes_no_audit_rows(base_url):
+    from twiggy import auth
+    from twiggy.db import connect
+    tok = token(base_url)
+    for path in ("cart", "orders/latest"):
+        httpx.get(f"{base_url}/api/{path}", headers={"Authorization": f"Bearer {tok}"})
+    with connect() as c:
+        uid = auth.user_for_token(c, tok)["id"]
+        assert c.execute("SELECT count(*) n FROM tool_audit WHERE user_id=%s", (uid,)).fetchone()["n"] == 0
