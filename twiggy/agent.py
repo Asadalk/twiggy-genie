@@ -360,8 +360,9 @@ async def _call_and_emit(user, st, call_id: str, name: str, args: dict, out: lis
     out.append((ok, payload, code))
     st.evidence.add_payload(payload)
     if ok and name == "search_restaurants":
-        st.found |= {d["id"]: (d, x["name"]) for x in payload["restaurants"] for d in x["matching_dishes"]}
-    if ok and name == "get_menu":
+        st.found |= {d["id"]: (d, x["name"]) for x in payload["restaurants"] if x["deliverable"]
+                     for d in x["matching_dishes"]}
+    if ok and name == "get_menu" and payload["restaurant"]["deliverable"]:
         st.found |= {d["id"]: (d, payload["restaurant"]["name"]) for d in payload["dishes"]}
     if ok and name == "preview_order":
         st.preview_shown = True

@@ -187,7 +187,7 @@ function renderCart(c) {
   body.innerHTML = c.lines.map((l) => `<div class="line"><span>${l.quantity} × ${esc(l.name)}</span><span>${inr(l.line_total_paise)}</span></div>`).join("")
     + `<div class="line"><span>Delivery fee</span><span>${inr(c.fees_paise)}</span></div>`
     + `<div class="line tot"><span>Total</span><span>${inr(c.total_paise)}</span></div>`
-    + `<div class="line"><span>ETA</span><span>~${c.eta_minutes} min</span></div>`
+    + `<div class="line"><span>ETA</span><span>${c.eta_minutes == null ? "Not deliverable" : `~${c.eta_minutes} min`}</span></div>`
     + c.warnings.map((w) => `<div class="warn">⚠ ${esc(w)}</div>`).join("");
 }
 async function refreshCart() { try { renderCart(await api("/api/cart")); } catch { /* ignore */ } }

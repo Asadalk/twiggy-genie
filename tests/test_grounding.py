@@ -121,3 +121,9 @@ async def test_empty_replies_after_a_search_still_give_the_user_an_answer(dish, 
                              [[call("search_restaurants", dish_query=dish)], [say("")], [say("")], [say("")]])
     assert len(llm.seen) == 2 + agent.MAX_REWRITES and expected in events[-1]["text"]
     assert events[-1]["text"] == shown_text(events)
+
+
+async def test_code_written_suggestions_never_offer_undeliverable_dishes():
+    events, _ = await turn(mkuser("veg"), [{"role": "user", "content": "dosa from Delhi"}],
+                           [[call("search_restaurants", dish_query="dosa", city="Delhi")], [say(LIE)], [say(LIE)], [say(LIE)]])
+    assert "closest I found" not in events[-1]["text"] and "couldn't find" in events[-1]["text"]

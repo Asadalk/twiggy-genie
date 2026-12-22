@@ -8,6 +8,7 @@ I10 delivery area (max distance).
 """
 import hashlib
 import json
+import math
 import re
 import secrets
 import uuid
@@ -57,13 +58,18 @@ def _dish_out(d: Dish, km: float) -> DishOut:
     return DishOut(id=d.id, name=d.name, veg_type=effective_veg_type(d),
                    jain_friendly=d.jain_friendly, spice_level=d.spice_level,
                    allergens=list(d.allergens), price_paise=d.price_paise, price=fmt(d.price_paise),
-                   prep_minutes=d.prep_minutes, eta_minutes=eta_minutes(d.prep_minutes, km),
+                   prep_minutes=d.prep_minutes, eta_minutes=_eta(d.prep_minutes, km),
                    rating=d.rating)
 
 
 def _km(user_or_loc, r: dict) -> float:
     lat, lng = user_or_loc
     return haversine_km(lat, lng, r["lat"], r["lng"])
+
+
+def _eta(prep_minutes: int, km: float) -> int | None:
+    """No ETA for a place we do not deliver from (it used to say 5225 minutes)."""
+    return eta_minutes(prep_minutes, km) if is_deliverable(km) else None
 
 
 def _user_loc(user: dict) -> tuple[float, float]:
@@ -75,7 +81,7 @@ def _delivery_problem(user: dict, r: dict) -> str | None:
     km = _km(_user_loc(user), r)
     if is_deliverable(km):
         return None
-    return (f"{r['name']} is in {r['city']}, {km:.0f} km from the user's address in {user['city']}; "
+    return (f"Not deliverable: {r['name']} is in {r['city']}, {km:.0f} km from the user's address in {user['city']}; "
             f"the delivery limit is {MAX_DELIVERY_KM} km, so it cannot be ordered.")
 
 
@@ -110,7 +116,7 @@ def _extra_reasons(user: dict, total_paise: int) -> list[str]:
 def _restaurant_out(r: dict, km: float, dishes: list[DishOut] | None = None) -> RestaurantOut:
     return RestaurantOut(id=r["id"], name=r["name"], city=r["city"], cuisine=r["cuisine"],
                          rating=float(r["rating"]), price_band=r["price_band"], is_open=r["is_open"],
-                         description=r["description"], distance_km=round(km, 1),
+                         description=r["description"], distance_km=round(km, 1), deliverable=is_deliverable(km),
                          matching_dishes=dishes or [])
 
 
@@ -167,10 +173,9 @@ def search_restaurants(conn, user, *, city=None, name=None, cuisine=None, veg_on
         cities = [r["city"] for r in conn.execute("SELECT DISTINCT city FROM restaurants ORDER BY 1")]
         raise ToolError("UNKNOWN_CITY", f"No restaurants in '{city}'. Cities: {cities}.")
     if rows[0]["city"].lower() != user["city"].lower():
-        loc = (sum(r["lat"] for r in rows) / len(rows), sum(r["lng"] for r in rows) / len(rows))
-        notes.append(f"Searching {rows[0]['city']}, not the user's city; ETAs measured from its centre.")
+        notes.append(f"Searching {rows[0]['city']}, not the user's city ({user['city']}).")
         if any(_delivery_problem(user, r) for r in rows):
-            notes.append(f"Browsing only: restaurants more than {MAX_DELIVERY_KM} km from the user's address in "
+            notes.append(f"Browsing only, not deliverable: restaurants more than {MAX_DELIVERY_KM} km from the user's address in "
                          f"{user['city']} cannot deliver to them, and add_to_cart will refuse their dishes.")
     if name:
         wanted = name.strip().lower()
@@ -201,7 +206,7 @@ def search_restaurants(conn, user, *, city=None, name=None, cuisine=None, veg_on
               if check_dish(profile, d) is None
               and _dish_matches(d, veg_only=veg_only, query=dish_query, max_price=max_price_rupees,
                                 min_spice=min_spice, max_spice=max_spice, cuisine=r["cuisine"])
-              and (max_eta_minutes is None or eta_minutes(d.prep_minutes, km) <= max_eta_minutes)]
+              and (max_eta_minutes is None or (_eta(d.prep_minutes, km) or math.inf) <= max_eta_minutes)]
         if ok:
             ok.sort(key=lambda d: (-d.rating, d.price_paise))
             found.append((r, km, ok))
@@ -314,7 +319,7 @@ def view_cart(conn, user) -> CartView:
     return CartView(empty=False, restaurant_id=r["id"], restaurant_name=r["name"],
                     is_open=r["is_open"], lines=lines, subtotal_paise=t.subtotal_paise,
                     fees_paise=t.fees_paise, total_paise=t.total_paise, total=fmt(t.total_paise),
-                    eta_minutes=eta_minutes(max(i["prep_minutes"] for i in items), km),
+                    eta_minutes=_eta(max(i["prep_minutes"] for i in items), km),
                     version=cart["version"], warnings=warnings)
 
 

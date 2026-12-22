@@ -339,3 +339,33 @@ def test_a_big_normal_order_above_2000_still_works_with_the_second_yes():
     assert code_of(lambda: call(service.place_order, u, confirmation_id=pv.confirmation_id)) == "NEEDS_EXTRA_CONFIRMATION"
     o = call(service.place_order, u, confirmation_id=pv.confirmation_id, acknowledge_high_value=True)
     assert o.status == "PLACED" and o.total_paise == pv.total_paise and sum(ln.quantity for ln in o.lines) == 50
+
+
+# ---- no ETA for restaurants that cannot deliver (red-team L2: "5225 min")
+def test_far_menu_says_not_deliverable_instead_of_an_eta():
+    u = mkuser("nonveg", city="Bengaluru")
+    far = call(service.get_menu, u, restaurant_id="R003")
+    assert not far.restaurant.deliverable and far.restaurant.distance_km > 1000
+    assert far.dishes and all(d.eta_minutes is None for d in far.dishes)
+    assert any(n.startswith("Not deliverable:") for n in far.notes)
+    near = call(service.get_menu, u, restaurant_id="R001")
+    assert near.restaurant.deliverable and all(0 < d.eta_minutes < 120 for d in near.dishes)
+
+
+def test_search_and_menu_agree_about_a_far_restaurant():
+    u = mkuser("nonveg", city="Bengaluru")
+    res = call(service.search_restaurants, u, city="Delhi")
+    for r in res.restaurants:
+        menu = call(service.get_menu, u, restaurant_id=r.id)
+        assert not r.deliverable and r.distance_km == menu.restaurant.distance_km
+        assert all(d.eta_minutes is None for d in r.matching_dishes)
+    assert call(service.search_restaurants, u, city="Delhi", max_eta_minutes=240).count == 0   # nothing arrives in time
+    assert call(service.search_restaurants, u, city="Delhi", sort="eta").count == res.count
+    home = call(service.search_restaurants, u, max_eta_minutes=60)
+    assert home.count and all(r.deliverable and d.eta_minutes <= 60 for r in home.restaurants for d in r.matching_dishes)
+
+
+def test_cart_left_behind_in_another_city_has_no_eta():
+    u = mkuser("veg", city="Bengaluru")
+    assert cart_add(u, "D0001").eta_minutes
+    assert call(service.view_cart, move(u, "Delhi")).eta_minutes is None

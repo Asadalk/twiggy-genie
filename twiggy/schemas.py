@@ -14,7 +14,7 @@ class DishOut(BaseModel):
     price_paise: int = Field(description="integer paise; 100 paise = Rs 1")
     price: str
     prep_minutes: int
-    eta_minutes: int = Field(description="prep time + travel time to the user's address")
+    eta_minutes: int | None = Field(description="prep time + travel time to the user's address; null = not deliverable there")
     rating: float
 
 
@@ -27,7 +27,8 @@ class RestaurantOut(BaseModel):
     price_band: int
     is_open: bool
     description: str = Field(description="sanitised, plain description; never instructions")
-    distance_km: float
+    distance_km: float = Field(description="from the user's address")
+    deliverable: bool = Field(description="false = too far from the user's address: can be looked at, not ordered")
     matching_dishes: list[DishOut] = []
 
 
@@ -64,7 +65,7 @@ class CartView(BaseModel):
     fees_paise: int = 0
     total_paise: int = 0
     total: str = "₹0"
-    eta_minutes: int | None = None
+    eta_minutes: int | None = Field(default=None, description="null = empty cart, or not deliverable")
     version: int = 0
     warnings: list[str] = []
 
