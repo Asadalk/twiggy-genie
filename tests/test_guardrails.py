@@ -192,7 +192,7 @@ def move(user, city):
     """What PATCH /api/me does when the user changes city."""
     with connect() as c:
         lat, lng = auth.city_centroid(c, city)
-        return c.execute("update users set city=%s, address_lat=%s, address_lng=%s where id=%s returning *",
+        return c.execute("update users set city=%s, address_text='', address_lat=%s, address_lng=%s where id=%s returning *",
                          (city, lat, lng, user["id"])).fetchone()
 
 

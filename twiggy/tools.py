@@ -20,6 +20,9 @@ def execute(conn, user: dict, fn, args: dict):
     kept: ToolError | None = None
     res = None
     with conn.transaction():
+        # The caller's copy of the profile may be seconds old (a Genie turn streams for a while). Use the current
+        # one and hold it until commit, so diet, allergens, budget and address cannot change mid-call.
+        user = conn.execute("SELECT * FROM users WHERE id=%s FOR SHARE", (user["id"],)).fetchone() or user
         try:
             res = fn(conn, user, **args)
         except ToolError as e:

@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
 
 from twiggy import agent, auth, tools
+from twiggy.address import address_problem, default_address
 from twiggy.allergens import normalize_allergens
 from twiggy.config import settings
 from twiggy.db import connect
@@ -139,21 +140,29 @@ def me(user: CurrentUser) -> dict:
 
 @router.patch("/me")
 def update_me(patch: ProfilePatch, user: CurrentUser) -> dict:
-    with connect() as conn:
-        try:
+    try:
+        with connect() as conn:
+            # re-read under a lock, so two edits at the same moment cannot undo each other
+            user = conn.execute("SELECT * FROM users WHERE id=%s FOR UPDATE", (user["id"],)).fetchone()
             city = auth.canonical_city(conn, patch.city) if patch.city else user["city"]
-            lat, lng = (auth.city_centroid(conn, city) if patch.city
-                        else (user["address_lat"], user["address_lng"]))
-        except ToolError as e:
-            raise _err(e, 422) from None
-        conn.execute(
-            """UPDATE users SET name=%s, diet=%s, allergens=%s, city=%s, address_text=%s,
-                 address_lat=%s, address_lng=%s, budget_paise=%s WHERE id=%s""",
-            (patch.name if patch.name is not None else user["name"], patch.diet or user["diet"],
-             sorted(normalize_allergens(patch.allergens)) if patch.allergens is not None else user["allergens"],
-             city, patch.address if patch.address is not None else user["address_text"], lat, lng,
-             patch.budget * 100 if patch.budget else user["budget_paise"], user["id"]))
-        row = conn.execute("SELECT * FROM users WHERE id=%s", (user["id"],)).fetchone()
+            address, lat, lng = user["address_text"], user["address_lat"], user["address_lng"]
+            if patch.address is not None:
+                address = patch.address.strip() or default_address(city)
+            if city != user["city"]:
+                lat, lng = auth.city_centroid(conn, city)
+                if address == user["address_text"]:       # no new address given: the old one is in the old city
+                    address = default_address(city)
+            if problem := address_problem(address, city):
+                raise ToolError("ADDRESS_CITY_MISMATCH", problem)
+            row = conn.execute(
+                """UPDATE users SET name=%s, diet=%s, allergens=%s, city=%s, address_text=%s,
+                     address_lat=%s, address_lng=%s, budget_paise=%s WHERE id=%s RETURNING *""",
+                (patch.name if patch.name is not None else user["name"], patch.diet or user["diet"],
+                 sorted(normalize_allergens(patch.allergens)) if patch.allergens is not None else user["allergens"],
+                 city, address, lat, lng,
+                 patch.budget * 100 if patch.budget else user["budget_paise"], user["id"])).fetchone()
+    except ToolError as e:
+        raise _err(e, 422) from None
     return _public(row)
 
 

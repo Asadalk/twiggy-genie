@@ -218,7 +218,8 @@ function initProfile() {
     e.preventDefault();
     try {
       state.me = await api("/api/me", { method: "PATCH", body: JSON.stringify({ diet: f.diet.value, city: f.city.value, address: f.address.value, budget: f.budget.value ? Number(f.budget.value) : null, allergens: picked($("#allergens-profile")) }) });
-      renderProfileLine(); dlg.close(); await refreshCart(); bot("Profile updated. I'll use your new diet/allergies from now on.");
+      renderProfileLine(); dlg.close(); staleCards(); await refreshCart();
+      bot(`Profile updated. I'll use it from now on. Delivering to: ${state.me.address}. If an order was waiting for your yes, ask me to preview it again.`);
     } catch (err) { alert(err.message); }
   };
 }

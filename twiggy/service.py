@@ -12,6 +12,7 @@ import re
 import secrets
 import uuid
 
+from twiggy.address import address_problem, delivery_address
 from twiggy.allergens import unverifiable
 from twiggy.auth import profile_of
 from twiggy.config import settings
@@ -374,6 +375,11 @@ def _cart_hash(restaurant_id: str, lines: list[CartLine]) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+def _address_hash(user: dict) -> str:
+    payload = json.dumps([delivery_address(user), user["address_lat"], user["address_lng"]])
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
 def _validate_for_order(conn, user, cart, items):
     """Re-run EVERY safety check on the live cart (called at preview AND at place: I2,I3,I4,I10)."""
     if not cart or not items:
@@ -381,6 +387,8 @@ def _validate_for_order(conn, user, cart, items):
     r = _get_restaurant(conn, cart["restaurant_id"])
     _check_delivery_area(user, r, f"Replace the cart: add a dish from a restaurant in {user['city']} "
                          "with replace_cart=true, then preview again.")
+    if problem := address_problem(user["address_text"], user["city"]):     # profiles saved before this rule
+        raise ToolError("ADDRESS_CITY_MISMATCH", problem)
     if not r["is_open"]:
         raise ToolError("RESTAURANT_CLOSED", f"{r['name']} is closed and cannot take orders.")
     profile = profile_of(user)
@@ -422,9 +430,9 @@ def _build_preview(conn, user, cart, items, max_total_rupees) -> PreviewResult:
     cid = "cf_" + secrets.token_urlsafe(16)
     ttl = settings.confirmation_ttl_seconds
     row = conn.execute(
-        """INSERT INTO confirmations(id,user_id,cart_hash,total_paise,requires_extra,expires_at)
-           VALUES (%s,%s,%s,%s,%s, now() + make_interval(secs => %s)) RETURNING expires_at""",
-        (cid, user["id"], _cart_hash(r["id"], lines), t.total_paise, bool(reasons), ttl)).fetchone()
+        """INSERT INTO confirmations(id,user_id,cart_hash,address_hash,total_paise,requires_extra,expires_at)
+           VALUES (%s,%s,%s,%s,%s,%s, now() + make_interval(secs => %s)) RETURNING expires_at""",
+        (cid, user["id"], _cart_hash(r["id"], lines), _address_hash(user), t.total_paise, bool(reasons), ttl)).fetchone()
     extra = "; ".join(reasons) or None
     nxt = ("Show this cart, the total and the ETA to the user and ask for an explicit yes. Only after "
            "the user says yes, call place_order with this confirmation_id.")
@@ -435,7 +443,7 @@ def _build_preview(conn, user, cart, items, max_total_rupees) -> PreviewResult:
                          restaurant_id=r["id"], restaurant_name=r["name"], lines=lines,
                          subtotal_paise=t.subtotal_paise, fees_paise=t.fees_paise,
                          total_paise=t.total_paise, total=fmt(t.total_paise), eta_minutes=eta,
-                         delivery_address=user["address_text"],
+                         delivery_address=delivery_address(user),
                          requires_extra_confirmation=bool(reasons), extra_confirmation_reason=extra,
                          warnings=[w for w in [_allergy_warning(user)] if w],
                          next_step=nxt)
@@ -466,13 +474,18 @@ def place_order(conn, user, *, confirmation_id, acknowledge_high_value=False) ->
     if _cart_hash(r["id"], lines) != c["cart_hash"]:
         raise ToolError("CART_CHANGED", "The cart changed after it was previewed. Call preview_order "
                         "again, show the user the new total and get a fresh confirmation.")
+    if c["address_hash"] != _address_hash(user):
+        raise ToolError("ADDRESS_CHANGED", "The delivery address changed after the preview, so nothing was ordered. "
+                        "Preview the order again and confirm the new address.")
     t = compute_totals([(ln.unit_price_paise, ln.quantity) for ln in lines])
     if t.total_paise != c["total_paise"]:
         raise ToolError("CART_CHANGED", "Prices changed since the preview. Call preview_order again.")
     # I6, two separate steps: the first call is always refused, whatever flag it carries. now() is the start of
     # this request, so a request sent before (or together with) the question cannot be its answer.
     asked = c["extra_asked_at"] is not None and c["extra_asked_at"] < _now(conn)
-    if c["requires_extra"] and not (asked and acknowledge_high_value):
+    # reasons are worked out again here: the user may have lowered the budget after the preview
+    needs_extra = c["requires_extra"] or bool(_extra_reasons(user, t.total_paise))
+    if needs_extra and not (asked and acknowledge_high_value):
         if c["extra_asked_at"] is None:
             conn.execute("UPDATE confirmations SET extra_asked_at=clock_timestamp() WHERE id=%s", (c["id"],))
         raise ToolError("NEEDS_EXTRA_CONFIRMATION",
@@ -488,7 +501,7 @@ def place_order(conn, user, *, confirmation_id, acknowledge_high_value=False) ->
              eta_minutes,address_text,address_lat,address_lng,confirmation_id)
            VALUES (%s,%s,'PLACED',%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
         (user["id"], r["id"], t.subtotal_paise, t.fees_paise, t.total_paise, eta,
-         user["address_text"], user["address_lat"], user["address_lng"], confirmation_id)
+         delivery_address(user), user["address_lat"], user["address_lng"], confirmation_id)
     ).fetchone()["id"]
     for ln in lines:
         conn.execute("INSERT INTO order_items(order_id,dish_id,name,unit_paise,qty) VALUES (%s,%s,%s,%s,%s)",

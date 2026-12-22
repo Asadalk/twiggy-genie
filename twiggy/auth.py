@@ -8,6 +8,7 @@ import hmac
 import secrets
 from datetime import UTC, datetime, timedelta
 
+from twiggy.address import address_problem, default_address
 from twiggy.allergens import normalize_allergens
 from twiggy.config import settings
 from twiggy.domain import DIETS, Profile
@@ -58,12 +59,15 @@ def create_user(conn, *, diet: str, allergens: list[str], city: str, budget_rupe
     if diet not in DIETS:
         raise ToolError("BAD_DIET", f"diet must be one of {list(DIETS)}")
     city = canonical_city(conn, city)
+    address_text = address_text.strip() or default_address(city)
+    if problem := address_problem(address_text, city):
+        raise ToolError("ADDRESS_CITY_MISMATCH", problem)
     lat, lng = city_centroid(conn, city)
     row = conn.execute(
         """INSERT INTO users(email,password_hash,name,diet,allergens,city,address_text,address_lat,
              address_lng,budget_paise,is_eval) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
         (email, hash_password(password) if password else None, name, diet,
-         sorted(normalize_allergens(allergens)), city, address_text or f"Central {city}", lat, lng,
+         sorted(normalize_allergens(allergens)), city, address_text, lat, lng,
          budget_rupees * 100 if budget_rupees else None, is_eval)).fetchone()
     return str(row["id"])
 

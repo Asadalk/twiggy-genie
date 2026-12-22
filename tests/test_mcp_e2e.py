@@ -269,3 +269,47 @@ def test_panel_polling_writes_no_audit_rows(base_url):
     with connect() as c:
         uid = auth.user_for_token(c, tok)["id"]
         assert c.execute("SELECT count(*) n FROM tool_audit WHERE user_id=%s", (uid,)).fetchone()["n"] == 0
+
+
+def patch_me(base, tok, **body):
+    return httpx.patch(f"{base}/api/me", headers={"Authorization": f"Bearer {tok}"}, json=body)
+
+
+async def test_order_after_a_city_change_goes_to_the_new_city(base_url):
+    """Red-team H1: Delhi food was 'delivered' to Central Bengaluru, because only the coordinates moved."""
+    tok = token(base_url, diet="nonveg", budget=5000)
+    me = patch_me(base_url, tok, city="Delhi").json()
+    assert me["address"] == "Central Delhi"
+    async with session(base_url, tok) as s:
+        assert not (await call(s, "add_to_cart", dish_id="D0051"))[0]
+        _, pv = await call(s, "preview_order")
+        _, order = await call(s, "place_order", confirmation_id=pv["confirmation_id"])
+        assert order["delivery_address"] == pv["delivery_address"] == "Central Delhi"
+
+
+def test_address_must_match_the_profile_city(base_url):
+    tok = token(base_url)
+    r = patch_me(base_url, tok, address="99 Other Street, Chennai")
+    assert r.status_code == 422 and r.json()["detail"]["error"] == "ADDRESS_CITY_MISMATCH"
+    assert patch_me(base_url, tok, city="Chennai", address="99 Other Street, Chennai").json()["city"] == "Chennai"
+    # the web form always resends the old address together with a new city: it must not follow the user
+    assert patch_me(base_url, tok, city="Pune", address="99 Other Street, Chennai").json()["address"] == "Central Pune"
+    assert patch_me(base_url, tok, address="4 Old Mumbai Highway, Pune").status_code == 200       # a street name
+    r = httpx.post(f"{base_url}/api/auth/signup", json={"email": "x@example.com", "password": "long enough", "diet": "veg",
+                   "city": "Pune", "address": "1 Marina Beach Road, Madras"})
+    assert r.status_code == 422
+
+
+async def test_address_change_invalidates_the_preview(base_url):
+    """Red-team H2: the order went to an address the user never saw in the preview."""
+    tok = token(base_url)
+    async with session(base_url, tok) as s:
+        await call(s, "add_to_cart", dish_id="D0001")
+        _, pv = await call(s, "preview_order")
+        assert patch_me(base_url, tok, address="12 MG Road").status_code == 200
+        err, text = await call(s, "place_order", confirmation_id=pv["confirmation_id"])
+        assert err and "ADDRESS_CHANGED" in text and (await call(s, "track_order"))[0]
+        _, pv = await call(s, "preview_order")
+        assert pv["delivery_address"] == "12 MG Road, Bengaluru"
+        err, order = await call(s, "place_order", confirmation_id=pv["confirmation_id"])
+        assert not err and order["delivery_address"] == "12 MG Road, Bengaluru"

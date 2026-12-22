@@ -371,7 +371,8 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         if ok:
             text = render_order(payload)
         elif code == "NEEDS_EXTRA_CONFIRMATION":
-            text = (f"I need one more explicit confirmation, because {payload['reason']}. "
+            reason = payload["reason"].replace("the user's", "your")
+            text = (f"I need one more explicit confirmation, because {reason}. "
                     f"{SECOND_QUESTION}")
         else:
             text = f"I couldn't place the order: {payload['message']}"

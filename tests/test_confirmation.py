@@ -245,3 +245,24 @@ def test_simultaneous_place_and_preview_never_deadlock():
         [t.start() for t in ts]
         [t.join() for t in ts]
     assert other == []
+
+
+def test_budget_lowered_after_the_preview_still_asks_twice():
+    u = mkuser("veg", budget=1000)
+    cart_add(u, DISH)
+    cid = preview(u).confirmation_id                         # Rs 373: no second question at preview time
+    sql("update users set budget_paise=10000 where id=%s", u["id"])
+    assert code_of(lambda: place(u, cid)) == "NEEDS_EXTRA_CONFIRMATION" and n_orders(u) == 0
+
+
+def test_profile_already_holding_another_citys_address_cannot_order():
+    u = mkuser("veg")
+    sql("update users set address_text='Central Delhi' where id=%s", u["id"])        # as left by the old PATCH
+    cart_add(u, DISH)
+    assert code_of(lambda: preview(u)) == "ADDRESS_CITY_MISMATCH"
+
+
+def test_allergy_added_during_a_chat_turn_counts_at_once():
+    u = mkuser("nonveg", city="Mumbai")                      # u is the stale copy a running turn holds
+    sql("update users set allergens='{tree_nut}' where id=%s", u["id"])
+    assert code_of(lambda: cart_add(u, "D1700")) == "ALLERGEN"
