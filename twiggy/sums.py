@@ -19,7 +19,8 @@ _COMPARE_RX = re.compile(r"\b(?:fit|fits|fitting|within|under|below|less than|ab
 _LIMIT_WORD_RX = re.compile(r"\b(?:limit|budget|price range)\b", re.IGNORECASE)
 _TOTAL_RX = re.compile(r"\b(?:total\w*|altogether|in all|sum|comes? to|pay|includ\w+|inclusive|all in|with (?:the )?(?:delivery|fees?)|after (?:the )?(?:delivery|fees?))\b", re.IGNORECASE)
 _NOT_FOUND_RX = re.compile(r"\b(?:couldn.?t (?:find|see)|could not find|can.?t find|cannot find|unable to find|didn.?t find|did not find|nothing|there(?: is|.s| are) no"
-                           r"|(?:don.?t|doesn.?t|do not) (?:have|see|offer))\b", re.IGNORECASE)
+                           r"|(?:don.?t|doesn.?t|do not) (?:have|see|offer)|(?:is|are)(?:n.?t| not) any"
+                           r"|no (?!problem|worr|issue|extra)[a-z ]{0,40}(?:available|found|fits?|match\w*))\b", re.IGNORECASE)
 _SAFE = frozenset({DELIVERY_FEE_PAISE, 200_000})         # our own fee and the second-confirmation line
 
 

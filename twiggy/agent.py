@@ -526,7 +526,7 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
             before = named(st.rules)
             st.rules.end_order()
             if named(st.rules) != before:
-                text += f" The food rules for this order ({before}) are finished; if somebody still has an allergy next time, tell me again."
+                text += f" The food rules for this order ({before}) end here; tell me again if they also apply to your next order."
         elif code == "NEEDS_EXTRA_CONFIRMATION":
             reason = payload["reason"].replace("the user's", "your")
             st.asked_about = st.pending_confirmation_id
@@ -596,7 +596,7 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
                 continue
             final_text, finished = gate.kept, True       # bad sentences are left out
             if st.money.replaced and not final_text.strip() and not settled and not gate.bad:
-                final_text = _render_options(st) if st.found else NO_SUM
+                final_text = _render_options(st) if st.found else render_not_found(user, st) if st.searches else NO_SUM
                 yield {"type": "token", "text": final_text}
             if (gate.bad or (empty and st.searches)) and not settled:
                 extra = _render_options(st) if st.found else render_not_found(user, st)

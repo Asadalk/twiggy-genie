@@ -42,7 +42,7 @@ def test_claims_about_the_cart_are_replaced_by_the_real_total(sentence):
 
 @pytest.mark.parametrize("sentence", [
     "The Mysore Masala Dosa (Regular) from Sweet Corner 85 is ₹272. ", "Idli is ₹90 and Mysore Masala Dosa is ₹272. ", "Delivery is ₹30. ", "I couldn't find a biryani under ₹300. ",
-    "Shall I look for something above ₹300? ", "What is your budget? ", "It arrives in under 30 minutes. ", "It is within 3 km. ", "Orders above ₹2,000 need a second yes. ",
+    "Shall I look for something above ₹300? ", "There aren’t any desserts under ₹300. ", "Sorry, no vegetarian dessert fits your ₹300 limit. ", "What is your budget? ", "It arrives in under 30 minutes. ", "It is within 3 km. ", "Orders above ₹2,000 need a second yes. ",
     "Here is your order! ", "Would you like it over rice? ", "It has a 4.5 rating. "])
 def test_true_and_harmless_sentences_stay(sentence):
     assert money().checked(sentence) == sentence
@@ -87,3 +87,12 @@ async def test_a_reply_that_was_only_a_wrong_sum_is_not_left_empty():
     cart_add(u, "D0001")
     ev, _ = await turn(u, [{"role": "user", "content": "so how much is it"}], [[say("The total is ₹99.")]])
     assert ev[-1]["text"].strip() == "Your cart: ₹343 + ₹30 delivery = ₹373." and orders(u) == 0
+
+
+@pytest.mark.usefixtures("isolated_schema")
+async def test_nothing_found_is_said_plainly_even_if_the_ai_wraps_it_in_a_sum():
+    """Eval 20 in run 20: the only sentence was a claim about the limit, and the user got a remark about totals."""
+    u = mkuser("veg")
+    ev, _ = await turn(u, [{"role": "user", "content": "a dessert under 150"}],
+                       [[call("search_restaurants", dish_query="xyzzy")], [say("All desserts here exceed your ₹150 total limit.")]])
+    assert "couldn't find" in ev[-1]["text"] and "₹150 or less including delivery" in ev[-1]["text"]
