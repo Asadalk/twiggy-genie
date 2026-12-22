@@ -83,6 +83,8 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 - **Allergies and diet stated in the chat are read by word patterns, not understanding.** Code then enforces them on search, add, preview and
   place, on top of the profile. A sentence written in an unusual way can be missed; the profile is the safe place for an allergy.
   "I'm not allergic to X" takes back only what you said in the chat, never the profile. "My friend is allergic to X" covers the whole order.
+- **When Genie refuses a dish, it sometimes adds a different, safe one to the cart without saying why.** The preview names it, and nothing
+  is ordered without your yes.
 - **Totals are calculated by code, but a sum written in words** ("three hundred two") is not checked.
 - **The second confirmation cannot prove that a human answered** (N14). It needs two separate requests, but an MCP client can send them
   within a second. Genie itself always waits for the user's own yes.
