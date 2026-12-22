@@ -189,4 +189,7 @@ if __name__ == "__main__":
     ap.add_argument("--model", default=None)
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--out", default=None)
-    sys.exit(asyncio.run(main(ap.parse_args())))
+    args = ap.parse_args()
+    if args.out and Path(args.out).name != args.out:      # fail before spending money, not when saving
+        ap.error("--out is a file name inside evals/results/, without folders")
+    sys.exit(asyncio.run(main(args)))
