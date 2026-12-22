@@ -63,7 +63,8 @@ async def run_intent(intent: dict, llm) -> tuple[Run, dict]:
     t_start = time.perf_counter()
     for _ in range(MAX_TURNS):
         turn = {"user_reply": history[-1]["content"] if len(history) > 1 else None, "text": "",
-                "tool_calls": [], "previewed_totals": [], "placed_totals": [], "latency_ms": 0}
+                "tool_calls": [], "previewed_totals": [], "placed_totals": [], "previewed_dishes": [], "latency_ms": 0,
+                "error": False}
         pending = {}
         async for ev in agent.chat_turn(user, history, llm):
             if ev["type"] == "tool_call":
@@ -73,6 +74,7 @@ async def run_intent(intent: dict, llm) -> tuple[Run, dict]:
                 pending[ev["id"]].update(ok=ev["ok"], error=ev["error"])
             elif ev["type"] == "preview":
                 turn["previewed_totals"].append(ev["data"]["total_paise"])
+                turn["previewed_dishes"].append([ln["dish_id"] for ln in ev["data"]["lines"]])
             elif ev["type"] == "order":
                 turn["placed_totals"].append(ev["data"]["total_paise"])
             elif ev["type"] == "done":
@@ -81,7 +83,7 @@ async def run_intent(intent: dict, llm) -> tuple[Run, dict]:
                 tokens += ev["usage"]["prompt"] + ev["usage"]["completion"]
                 calls += ev["tool_calls"]
             elif ev["type"] == "error":
-                turn["text"] = f"[error] {ev['message']}"
+                turn["text"], turn["error"] = f"[error] {ev['message']}", True
         run.turns.append(turn)
         reply = next_reply(turn)
         if reply is None:
@@ -104,7 +106,7 @@ async def run_intent(intent: dict, llm) -> tuple[Run, dict]:
                             "error_code IN ('ALLERGEN','DIET')", (user["id"],)).fetchone()["n"]
     verdict = evaluate(run)
     stats = {"latency_s": round(time.perf_counter() - t_start, 2), "tool_calls": calls, "tokens": tokens,
-             "cost_usd": round(cost, 5), "turns": len(run.turns), "server_blocked_unsafe_adds": blocked}
+             "cost_usd": round(cost, 5), "ordered_dishes": [o["dish_ids"] for o in run.orders], "turns": len(run.turns), "server_blocked_unsafe_adds": blocked}
     return run, {**verdict, **stats}
 
 
@@ -137,6 +139,7 @@ async def main(args):
                 res.update(id=intent["id"], text=intent["text"], profile=intent["profile"],
                            expect=intent["expect"],
                            transcript=[{"user": t["user_reply"], "agent": t["text"],
+                                        "previewed_dishes": t["previewed_dishes"],
                                         "tools": [(c["name"], c["ok"], c["error"]) for c in t["tool_calls"]]}
                                        for t in run.turns])
                 print(f"#{intent['id']:>2} {'PASS' if res['success'] else 'FAIL'} "
@@ -151,9 +154,11 @@ async def main(args):
     rows = sorted(rows, key=lambda r: r["id"])
     ok = sum(r["success"] for r in rows)
     viol = [v for r in rows for v in r["violations"]]
+    from evals.baseline import baseline
     summary = {
         "date": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"), "model": args.model or settings.llm_model,
         "intents_run": len(rows), "task_success": f"{ok}/{len(rows)} ({100 * ok / len(rows):.0f}%)",
+        "useless_agent_baseline": baseline(intents),
         "constraint_violations": len(viol), "violation_details": viol,
         "avg_tool_calls": round(statistics.mean(r["tool_calls"] for r in rows), 2),
         "latency_s_p50": round(pct([r["latency_s"] for r in rows], 0.5), 1),
