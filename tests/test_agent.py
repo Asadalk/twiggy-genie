@@ -519,3 +519,65 @@ async def test_no_leaves_a_preview_of_another_client_alone():
     other = elsewhere(u, "preview_order")
     await turn(u, [*chat, {"role": "user", "content": "no"}], [])
     assert elsewhere(u, "place_order", confirmation_id=other.confirmation_id).status == "PLACED"
+
+
+# ---- red-team 2, N3: how people write a limit
+@pytest.mark.parametrize("text,expected", [
+    # currency glued on, or written differently
+    ("mysore masala dosa under 300rs", 300), ("under 300Rs.", 300), ("under rs300", 300), ("under Rs.300", 300), ("under \u20b9300/-", 300),
+    ("below 300 bucks", 300), ("300 bucks max", 300), ("under 300rupees", 300), ("INR 300 max", 300), ("under 300 rs please", 300),
+    ("under 1.5k", 1500), ("under 2 thousand", 2000), ("under five hundred", 500), ("under three hundred and fifty rupees", 350),
+    # other words for a limit
+    ("my budget is only 300", 300), ("budget is around 300", 300), ("budget: 300", 300), ("budget 300", 300), ("keep it to 300", 300),
+    ("keep the total under 300", 300), ("300 is my limit", 300), ("300 is the max", 300), ("300 rupees budget", 300),
+    ("I can't spend more than 300", 300), ("I don\u2019t want to spend more than 300", 300), ("cannot pay over 300", 300),
+    ("max. 300", 300), ("max: 300", 300), ("maximum of 300", 300), ("should not exceed 300", 300), ("shouldn't cross 300", 300),
+    ("<=300", 300), ("< 300", 300), ("\u2264 300", 300), ("between 200 and 300", 300), ("between Rs 200 and Rs 300", 300),
+    ("upto 300", 300), ("up to 300", 300), ("nothing above 300", 300), ("at the most 300", 300), ("capped at 300", 300),
+    ("I only have 300 rupees", 300), ("300 or cheaper", 300), ("300 ke andar", 300), ("under 40 rupees", 40),
+    ("max 2 dosas under 300rs", 300), ("under 300rs, max 2 dosas", 300), ("2 dosas, 300 max", 300), ("under 300, deliver within 45", 300),
+    ("something under 300 delivered within 60", 300), ("limit it to 300", 300), ("raise the limit to 500", 500),
+    # quantities, times, people, spice: not money
+    ("max 2 dosas", None), ("max 2 mysore masala dosas please, any restaurant", None), ("maximum 3 rotis", None), ("at most 2", None),
+    ("within 2 days", None), ("deliver within 45", None), ("deliver it within 60", None), ("arrive in under 90", None), ("max 4 spice", None),
+    ("up to 4 of us", None), ("no more than 3 dishes", None), ("not more than 5", None), ("limit 2 items", None), ("limit 2 dosas", None), ("limit of 3", None), ("budget 40", 40), ("under 300 m away", None),
+    ("less than 20 min", None), ("10 biryanis for 12 people", None), ("I have 2 kids", None), ("we have 60 guests", None),
+    ("order from Spice House 7", None), ("a dosa for 343 rupees please", None),
+    # the opposite of a limit, or a price per dish
+    ("not less than 300", None), ("more than 300 is fine", None), ("at least 300", None), ("under 200 each", None), ("under 300 per person", None),
+])
+def test_limit_phrasings(text, expected):
+    assert agent.extract_limit_rupees([{"role": "user", "content": text}]) == expected
+
+
+@pytest.mark.parametrize("text", ["one mysore masala dosa under 300rs", "one mysore masala dosa, my budget is only 300"])
+async def test_glued_currency_limit_is_enforced_including_the_fee(text):
+    """Live repro: Rs 302 was offered for "under 300rs"."""
+    u = mkuser("veg")
+    d = sql("""select d.id from dishes d join restaurants r on r.id=d.restaurant_id where r.city='Bengaluru' and r.is_open
+               and d.veg_type='veg' and d.price_paise between 27100 and 30000 limit 1""")[0]["id"]     # fits only without the fee
+    ev, _ = await turn(u, [{"role": "user", "content": text}], [
+        [call("add_to_cart", dish_id=d)], [call("preview_order", max_total_rupees=300)], [call("preview_order")], [say("Here you go.")]])
+    assert not [e for e in ev if e["type"] == "preview"]
+    assert ("preview_order", False, "OVER_REQUEST_BUDGET") in results(ev)
+
+
+async def test_max_two_dosas_can_be_ordered():
+    u = mkuser("veg")
+    ev, _ = await turn(u, [{"role": "user", "content": "max 2 mysore masala dosas please"}], [
+        [call("add_to_cart", dish_id="D0001", quantity=2)], [call("preview_order")], [say("Here.")]])
+    assert ev[-1]["preview_shown"]
+
+
+async def test_llm_cannot_drop_a_limit_it_understood_and_we_did_not():
+    u = mkuser("veg")
+    ev, _ = await turn(u, [{"role": "user", "content": "a dosa, 300 is all the cash I carry"}], [
+        [call("add_to_cart", dish_id="D0001")], [call("preview_order", max_total_rupees=300)], [call("preview_order")], [say("ok")]])
+    assert not ev[-1]["preview_shown"]
+
+
+async def test_llm_using_the_profile_budget_as_a_limit_does_not_stick():
+    u = mkuser("veg", budget=300)
+    ev, _ = await turn(u, [{"role": "user", "content": "order a dosa"}], [
+        [call("add_to_cart", dish_id="D0001")], [call("preview_order", max_total_rupees=300)], [call("preview_order")], [say("ok")]])
+    assert ev[-1]["preview_shown"]                         # over the profile budget: a second yes, not a refusal

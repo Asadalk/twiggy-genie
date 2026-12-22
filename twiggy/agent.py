@@ -33,6 +33,7 @@ from twiggy.db import connect
 from twiggy.grounding import Evidence, SentenceGate, mentions_food
 from twiggy.llm import LLMError
 from twiggy.mcp_server import build_mcp, current_user
+from twiggy.spending import extract_limit_rupees, said_by_user
 
 MAX_STEPS = 9
 MAX_SEARCHES = 5              # per user message; then Genie must use what it found or say there is no such dish
@@ -123,51 +124,6 @@ def is_negative(text: str) -> bool:
     return bool(_NO_RX.fullmatch(" ".join(w for w in re.findall(r"[a-z]+", t) if w not in _NO_FILLER)))
 
 
-_CUR = r"(?:rs\.?|inr|rupees|₹)"
-_NUM = r"(?P<n>\d{1,3}(?:,\d{2,3})+|\d+)(?!\d)(?P<dec>\.\d+)?\s*(?P<mult>k|thousand|hundred|lakh)?\b"
-_NOT_MONEY = (r"(?!\s*(?:(?:-|–|to)\s*\d+\s*)?(?:min|mins|minute|minutes|hr|hrs|hour|hours|km|kms|kilometers?|people|persons?"
-              r"|guests|friends|items?|pieces?|pcs|plates?|dishes|cal|cals|calories|kcal|g|gm|gms|grams?|ml|stars?)\b|\s*%)")
-_LIMIT_RX = re.compile(
-    r"(?:\b(?:under|below|within|less than|cheaper than|up ?to|at most|(?:not|no) more than|not exceeding"
-    r"|(?:not|dont|don't|nothing|never)(?: go)? (?:over|above)|max(?:imum)?(?: of)?|(?:budget|limit)(?: (?:of|is|to))?"
-    rf"|spend(?:ing)?(?: up to)?)|<)\s*:?\s*{_CUR}?\s*{_NUM}{_NOT_MONEY}", re.IGNORECASE)
-_LIMIT_AFTER_RX = re.compile(rf"{_CUR}?\s*(?<![\d.,]){_NUM}\s*{_CUR}?\s*(?:max|maximum|or less|or under|or below|tops)\b",
-                             re.IGNORECASE)
-_NO_LIMIT_RX = re.compile(
-    r"\b(?:forget|ignore|drop|remove|skip) (?:about )?(?:the |my |that )?(?:budget|limit|price)|\bno (?:budget|limit|price limit)\b"
-    r"|\b(?:budget|price|money) (?:is not|isnt|isn't|doesnt|doesn't|does not|is no) (?:a |an )?(?:matter|problem|issue)"
-    r"|\bany price\b", re.IGNORECASE)
-_MULT = {"k": 1000, "thousand": 1000, "hundred": 100, "lakh": 100_000}
-
-
-def _limit_in(text: str) -> tuple[bool, int | None]:
-    """(did this message say anything about a limit?, the limit or None if it was withdrawn). Last mention wins."""
-    text = text.replace("\u2019", "'")
-    found = [(m.start(), None) for m in _NO_LIMIT_RX.finditer(text)]
-    for rx in (_LIMIT_RX, _LIMIT_AFTER_RX):
-        for m in rx.finditer(text):
-            value = float(m["n"].replace(",", "") + (m["dec"] or "")) * _MULT.get((m["mult"] or "").lower(), 1)
-            if value >= 1:
-                found.append((m.start(), int(value)))
-    return (True, max(found, key=lambda f: f[0])[1]) if found else (False, None)
-
-
-def extract_limit_rupees(hist: list[dict]) -> int | None:
-    """The user's most recent explicit spending limit for THIS order ("under ₹1,500"), read from their own
-    messages after the last placed order. Enforced by code in preview_order (budget traps): relying
-    on the LLM to pass it along was a real failure (FAILURES.md F10)."""
-    start = 0
-    for i, m in enumerate(hist):
-        if m["role"] == "assistant" and "Order placed" in m["content"]:
-            start = i + 1
-    for m in reversed(hist[start:]):
-        if m["role"] == "user":
-            mentioned, limit = _limit_in(m["content"])
-            if mentioned:
-                return limit
-    return None
-
-
 @dataclass
 class TurnState:
     started_at: object = None
@@ -181,6 +137,7 @@ class TurnState:
     latest_user_affirmative: bool = False
     asked_to_confirm: bool = False      # our previous message ended with a real order question
     limit_rupees: int | None = None
+    user_text: str = ""
     cart_mutated: bool = False
     preview_data: dict | None = None
     order_data: dict | None = None
@@ -297,8 +254,10 @@ async def _exec_tool(user: dict, st: TurnState, name: str, args: dict) -> tuple[
             args.pop("acknowledge_high_value", None)
     else:
         args.pop("acknowledge_high_value", None)
+    given = args.get("max_total_rupees")
+    if name == "preview_order" and not st.limit_rupees and isinstance(given, int) and said_by_user(given, st.user_text):
+        st.limit_rupees = given           # the LLM saw a limit we missed: it cannot drop it again after a refusal
     if name == "preview_order" and st.limit_rupees:
-        given = args.get("max_total_rupees")
         # the user's own stated limit always applies; the LLM may only make it stricter
         args["max_total_rupees"] = min(st.limit_rupees, given) if isinstance(given, int) and given > 0 \
             else st.limit_rupees
@@ -485,7 +444,7 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
     st.latest_user_affirmative = is_affirmative(hist[-1]["content"])
     st.asked_to_confirm = question is not None
     st.second_confirm_pending = st.second_confirm_pending and question == SECOND_QUESTION
-    st.limit_rupees = extract_limit_rupees(hist)
+    st.limit_rupees, st.user_text = extract_limit_rupees(hist), hist[-1]["content"]
 
     # Deterministic fast path: a plain "yes" to our order question. No LLM involved, so the model cannot loop,
     # re-preview or wander off at the one step that matters most.
