@@ -1,4 +1,6 @@
 """The REST commerce API: same service layer, so the same rules as MCP (red-team H6)."""
+import uuid
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -101,3 +103,32 @@ def test_auth_and_input_validation(http):
     assert u.get("/restaurants", limit=99).status_code == u.get("/restaurants", sort="magic").status_code == 422
     assert u.get("/restaurants", cuisine="a\x00b").status_code == 422
     assert u.get("/restaurants/R9999/menu").status_code == 404
+
+
+# ---- old city names, any letter case, everywhere a city is taken (red-team L4)
+@pytest.mark.parametrize("written,city", [
+    ("Bangalore", "Bengaluru"), ("BANGALORE", "Bengaluru"), (" bengaluru ", "Bengaluru"), ("bOmBaY", "Mumbai"),
+    ("Madras", "Chennai"), ("poona", "Pune"), ("New  Delhi", "Delhi"), ("hyderabad", "Hyderabad")])
+def test_old_city_names_work_everywhere(http, written, city):
+    body = {"diet": "veg", "allergens": [], "city": written, "budget": 500}
+    r = http.post("/api/eval/token", json=body)
+    assert r.status_code == 200
+    h = {"Authorization": "Bearer " + r.json()["token"]}
+    me = http.get("/api/me", headers=h).json()
+    assert (me["city"], me["address"]) == (city, f"Central {city}")
+    mail = {"email": f"{uuid.uuid4().hex}@example.com", "password": "long enough"}
+    r = http.post("/api/auth/signup", json=body | mail | {"address": f"12 Main Road, {written}"})
+    assert r.status_code == 200
+    start = "Pune" if city != "Pune" else "Delhi"
+    http.patch("/api/me", headers=h, json={"city": start})
+    assert http.patch("/api/me", headers=h, json={"city": written}).json()["city"] == city
+    found = http.get("/api/restaurants", headers=h, params={"city": written}).json()
+    assert found["count"] and all(x["city"] == city and x["deliverable"] for x in found["restaurants"])
+    r = http.post("/mcp", headers=h | {"Accept": "application/json, text/event-stream"}, json={
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search_restaurants", "arguments": {"city": written}}})
+    assert r.json()["result"]["structuredContent"]["restaurants"][0]["city"] == city
+
+
+def test_unknown_city_is_still_refused_with_the_supported_list(http):
+    r = http.post("/api/eval/token", json={"diet": "veg", "allergens": [], "city": "Atlantis", "budget": 500})
+    assert r.status_code == 422 and "Bengaluru" in r.text

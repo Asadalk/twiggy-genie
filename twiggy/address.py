@@ -2,9 +2,16 @@
 so the text must never point to a different city than the profile."""
 import re
 
-# old and alternative names people still write
-_CITY_NAMES = {"Bengaluru": ("bengaluru", "bangalore"), "Mumbai": ("mumbai", "bombay"), "Delhi": ("delhi",),
+# old and alternative names people still write (lower case)
+_CITY_NAMES = {"Bengaluru": ("bengaluru", "bangalore", "bangaluru", "bengalooru"), "Mumbai": ("mumbai", "bombay"),
+               "Delhi": ("delhi", "new delhi"),
                "Hyderabad": ("hyderabad",), "Chennai": ("chennai", "madras"), "Pune": ("pune", "poona")}
+
+
+def city_name(text: str) -> str:
+    """'BOMBAY' -> 'Mumbai'. A name we do not know comes back unchanged (the caller then says it is not supported)."""
+    clean = " ".join(text.split())
+    return next((c for c, names in _CITY_NAMES.items() if clean.casefold() in names), clean)
 
 
 def _names(text: str, city: str) -> bool:

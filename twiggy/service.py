@@ -15,7 +15,7 @@ import uuid
 
 from twiggy.address import address_problem, delivery_address
 from twiggy.allergens import unverifiable
-from twiggy.auth import profile_of
+from twiggy.auth import canonical_city, profile_of
 from twiggy.config import settings
 from twiggy.domain import Dish
 from twiggy.errors import ToolError
@@ -165,13 +165,10 @@ def search_restaurants(conn, user, *, city=None, name=None, cuisine=None, veg_on
                        limit=5) -> SearchResult:
     profile = profile_of(user)
     limit = max(1, min(int(limit), 10))
-    city = (city or user["city"]).strip()
+    city = canonical_city(conn, city or user["city"])
     loc = _user_loc(user)
-    rows = conn.execute("SELECT * FROM restaurants WHERE lower(city)=lower(%s)", (city,)).fetchall()
+    rows = conn.execute("SELECT * FROM restaurants WHERE city=%s", (city,)).fetchall()
     notes: list[str] = []
-    if not rows:
-        cities = [r["city"] for r in conn.execute("SELECT DISTINCT city FROM restaurants ORDER BY 1")]
-        raise ToolError("UNKNOWN_CITY", f"No restaurants in '{city}'. Cities: {cities}.")
     if rows[0]["city"].lower() != user["city"].lower():
         notes.append(f"Searching {rows[0]['city']}, not the user's city ({user['city']}).")
         if any(_delivery_problem(user, r) for r in rows):

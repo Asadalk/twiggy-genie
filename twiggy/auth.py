@@ -8,7 +8,7 @@ import hmac
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from twiggy.address import address_problem, default_address
+from twiggy.address import address_problem, city_name, default_address
 from twiggy.allergens import normalize_allergens
 from twiggy.config import settings
 from twiggy.domain import DIETS, Profile
@@ -46,8 +46,10 @@ def city_centroid(conn, city: str) -> tuple[float, float]:
 
 
 def canonical_city(conn, city: str) -> str:
+    """The one place where a city written by a client becomes a city of ours: any letter case, old names too."""
+    city = city_name(city)
     row = conn.execute("SELECT city FROM restaurants WHERE lower(city)=lower(%s) LIMIT 1",
-                       (city.strip(),)).fetchone()
+                       (city,)).fetchone()
     if not row:
         city_centroid(conn, city)  # raises UNKNOWN_CITY with the list
     return row["city"]
