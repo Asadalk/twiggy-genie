@@ -98,7 +98,11 @@ dialog h3{margin-top:0}
 dialog .row{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
 
 @media (max-width:860px){
-  .app{grid-template-columns:1fr;grid-template-rows:auto 1fr auto;height:auto;min-height:100vh}
+  .app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto;height:auto;min-height:100vh}
+  .app header{flex-wrap:wrap;gap:8px 12px;padding:10px 14px;position:sticky;top:0;z-index:2}      /* "New chat" stays in reach */
+  .profile{order:3;flex-basis:100%}
+  .head-actions{margin-left:auto}
+  .head-actions button{padding:7px 10px;font-size:14px}
   .side{border-left:0;border-top:1px solid var(--line)}
   .messages{min-height:55vh}
 }

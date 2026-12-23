@@ -94,9 +94,21 @@ async function suggestUsual() {
   $("#suggest").prepend(b);
 }
 
+/* Food rules said in a chat can only be added there; this is the one way to clear them. They live in state.history and nowhere else.
+   A reply that is still coming belongs to the old chat: it is stopped, and send() drops whatever still arrives. */
+function dropChat() {
+  state.reply?.abort(); state.reply = null; state.history = []; state.busy = false; $("#send").disabled = false;
+  $("#messages").innerHTML = ""; $("#suggest").classList.remove("hidden");
+}
+function newChat() {
+  dropChat(); saveHistory();
+  bot("New chat. I cleared the allergies and diet you mentioned in the last one; your profile still applies. What would you like to eat?");
+  suggestUsual(); $("#input").focus();
+}
+
 function logout() {
-  localStorage.removeItem("twiggy_token"); sessionStorage.removeItem("twiggy_chat"); state.token = null; state.me = null; state.history = [];
-  stopLive(); $("#messages").innerHTML = ""; $("#suggest").classList.remove("hidden"); $("#btn-usual")?.remove();
+  localStorage.removeItem("twiggy_token"); sessionStorage.removeItem("twiggy_chat"); state.token = null; state.me = null;
+  stopLive(); dropChat(); $("#btn-usual")?.remove();
   $("#app").classList.add("hidden"); $("#auth").classList.remove("hidden");
 }
 
@@ -153,19 +165,21 @@ function toSend(history) {
 }
 async function send(text) {
   text = text.trim(); if (!text || state.busy) return;
+  const chat = state.history, reply = state.reply = new AbortController(), left = () => state.history !== chat;      // left: "New chat" or logout meanwhile
   state.busy = true; $("#send").disabled = true; $("#suggest").classList.add("hidden");
-  staleCards(); user(text); state.history.push({ role: "user", content: text });
+  staleCards(); user(text); chat.push({ role: "user", content: text });
   $("#input").value = ""; $("#input").placeholder = "Tell Genie what you feel like eating…";
   let cur = null, trace = null, final = "", cid = null, memory = null;
   const thinking = document.createElement("div"); thinking.className = "msg bot"; thinking.innerHTML = '<span class="dots"><span></span><span></span><span></span></span>'; box().append(thinking); scroll();
   const ensureBot = () => { if (!cur) { thinking.remove(); cur = bot(""); cur.textContent = ""; } return cur; };
   try {
-    const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + state.token }, body: JSON.stringify({ messages: toSend(state.history) }) });
+    const r = await fetch("/api/chat", { method: "POST", signal: reply.signal, headers: { "Content-Type": "application/json", Authorization: "Bearer " + state.token }, body: JSON.stringify({ messages: toSend(chat) }) });
+    if (left()) return;
     if (r.status === 401) { logout(); return; }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail?.message || "Genie is unavailable (" + r.status + ")");
     const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
     for (;;) {
-      const { value, done } = await rd.read(); if (done) break;
+      const { value, done } = await rd.read(); if (left()) return; if (done) break;
       buf += dec.decode(value, { stream: true });
       let i;
       while ((i = buf.indexOf("\n\n")) >= 0) {
@@ -194,15 +208,16 @@ async function send(text) {
     thinking.remove();
     // the id goes back with the next message: "yes" places exactly the preview shown here, never a newer one
     if (final) {
-      for (const m of state.history) delete m.memory;          // only the newest one counts
-      state.history.push({ role: "assistant", content: final, confirmation_id: cid, memory });
+      for (const m of chat) delete m.memory;          // only the newest one counts
+      chat.push({ role: "assistant", content: final, confirmation_id: cid, memory });
     }
-    else if (cur) state.history.push({ role: "assistant", content: cur.dataset.raw || "" });
+    else if (cur) chat.push({ role: "assistant", content: cur.dataset.raw || "" });
     saveHistory();
   } catch (e) {                                      // keep the user's message: a "no" must not vanish because a call failed
+    if (left()) return;
     thinking.remove(); bot("Sorry: " + e.message, "err"); saveHistory();
   }
-  finally { state.busy = false; $("#send").disabled = false; $("#input").focus(); sayWaiting(); await Promise.all([refreshCart(), refreshOrder()]); }
+  finally { if (!left()) { state.busy = false; $("#send").disabled = false; $("#input").focus(); sayWaiting(); } if (state.token) await Promise.all([refreshCart(), refreshOrder()]); }
 }
 
 /* ---------- side panels ---------- */
@@ -305,5 +320,5 @@ initAuth(); initProfile();
 $("#composer").addEventListener("submit", (e) => { e.preventDefault(); send($("#input").value); });
 $$("#suggest button").forEach((b) => b.addEventListener("click", () => send(b.textContent)));
 $("#btn-logout").onclick = logout;
-$("#btn-new").onclick = () => { state.history = []; saveHistory(); $("#messages").innerHTML = ""; $("#suggest").classList.remove("hidden"); bot("New chat. What would you like to eat?"); suggestUsual(); };
+$("#btn-new").onclick = newChat;
 if (state.token) enter().catch(logout);

@@ -53,6 +53,20 @@ with sync_playwright() as p:
     page.wait_for_function("document.querySelector('#order-body .badge')", timeout=30000)
     print("second yes after reload: order", page.inner_text("#order-body .badge"))
 
+    page.evaluate("""() => { state.history.at(-1).memory = {limit_rupees: null, said: ["I'm allergic to peanuts"],
+        rules: {me: {allergens: ['peanut'], diet: 'veg'}}}; saveHistory(); }""")      # as after "I'm allergic to peanuts, vegetarian please"
+    assert page.locator("#btn-new").is_visible()
+    page.set_viewport_size({"width": 390, "height": 800})           # a phone: the button must be on the screen there too
+    b = page.locator("#btn-new").bounding_box()
+    assert b["x"] >= 0 and b["x"] + b["width"] <= 390, f"New chat is off the screen on a phone: {b}"
+    page.set_viewport_size({"width": 1300, "height": 850})
+    page.click("#btn-new")
+    assert page.evaluate("state.history.length === 0 && !sessionStorage.getItem('twiggy_chat').includes('peanut')"), "New chat kept a rule"
+    page.reload()
+    page.wait_for_selector("#app:not(.hidden)")
+    assert page.evaluate("state.history.length") == 0
+    print("New chat clears the chat's rules, also after a reload")
+
     page.click("#btn-logout")                                    # ---- V2: demo account, usual, live tracking (no AI call)
     page.click("#btn-demo")
     page.wait_for_selector("#btn-usual", timeout=30000)
