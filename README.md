@@ -10,7 +10,7 @@ Live: https://twiggy-genie-bay-theta.vercel.app
 | M2 Commerce API (REST and MCP over one service layer: search, menu, cart, preview, orders; ETA, lifecycle PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, closed restaurants) | ✅ live |
 | M3 MCP server (`/mcp`, bearer auth, 8 typed tools, confirmation flow) | 🟡 live; verified with the official Python MCP client (`scripts/live_smoke.py`) and by hand with MCP Inspector v2.20; Claude Desktop not checked yet |
 | M4 Genie agent + web UI (streaming, visible tool calls, live cart panel, preview + yes) | ✅ live; names only dishes and restaurants a tool returned (checked in code, word-list based) |
-| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 1,041 tests in total |
+| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 1,236 tests in total |
 | M6 Evals (all 40 sample intents, 5 metrics) | ✅ reproducible script; 38 to 40 of 40 with a strict judge, see below |
 | G1 streaming + tool trace | ✅ live |
 | G2 preference memory | ✅ "my usual" is looked up in your own past orders by code; one suggestion when a chat opens; never changes other requests |
@@ -21,7 +21,8 @@ Live: https://twiggy-genie-bay-theta.vercel.app
 - **Try demo** (button on the first page): your own throwaway account with made-up data (vegetarian, peanut allergy, Bengaluru, ₹500 budget, four
   past orders). Try "my usual", then say yes and watch the order move.
 - **Public login:** `demo@example.com` / `twiggy-demo`. This password is public on purpose. Everybody shares this account, so each login resets its
-  profile, cart and orders, also for somebody who is using it at that moment. Its name and address cannot be edited.
+  profile, cart and orders, also for somebody who is using it at that moment. Its name and address cannot be edited, and
+  its allergies must be from the list, so no visitor can leave text for the next one.
 - **Choose a profile** (tab on the same page), or a token for MCP and REST: next section.
 
 Demo accounts hold sample data only and follow the same rules as any other account. Their sessions end after 12 hours.
@@ -93,14 +94,24 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 - **The allergies "all" or "severe" on their own** are not refused at sign-up (N13). They count as unrecognised: every dish with an allergen
   label is blocked and the user is warned.
 - **Allergies and diet stated in the chat are read by word patterns, not understanding.** Code then enforces them on search, add, preview and
-  place, on top of the profile. A sentence written in an unusual way can be missed; the profile is the safe place for an allergy.
-  "I'm not allergic to X" takes back only what you said in the chat, never the profile. "My friend is allergic to X" covers the whole order.
+  place, on top of the profile. Word matching cannot catch every sentence: common wordings are covered, an unusual one can be missed, and
+  then only the AI looks after it. **The profile is the safe place for an allergy.** "My friend is allergic to X" covers the whole order.
+- **A food rule from the chat is easy to add and hard to remove, on purpose.** Only a clear statement about the same person and the same
+  item removes it ("I'm not allergic to peanuts", "my wife is not allergic to peanuts"). "No allergies", a question or another person
+  removes nothing, and Genie says what it keeps. So it sometimes keeps a rule you meant to drop; it then tells you what to write, or to
+  start a new chat. The profile is never changed by chatting.
 - **If you name a dish you cannot have, code says why and blocks any other dish until you agree.** The dish is found by a word list, so an
   unusual name can be missed; then only the prompt asks Genie to do the same. The preview and your yes always apply.
 - **Totals are calculated by code, but a sum written in words** ("three hundred two") is not checked.
 - **The second confirmation cannot prove that a human answered** (N14). It needs two separate requests, but an MCP client can send them
   within a second. Genie itself always waits for the user's own yes.
 - **"My usual" is one dish**, the one you ordered most often. Whole past orders cannot be repeated with one word.
+- **The chat can miss the "delivered" (or "cancelled") line of live tracking**, when the page happens to refresh the order just before
+  the stream reports it. The order panel is always right.
+- **Some wrong sentences about money still pass**, for example "that fits nicely" or "delivery is free". The preview always shows the real
+  total, and the server refuses an order above your limit.
+- **If you change your allergies in the profile while Genie is adding a dish you may no longer have**, that reply ends with an error. The
+  dish is refused and nothing is ordered.
 - **Live tracking follows the latest order only.** Older orders that are still under way can be tracked by asking.
 - An order can have at most 50 items (20 of one dish). The ETA does not grow with the number of items.
 - More, with reasons: [ARCHITECTURE.md](ARCHITECTURE.md#trade-offs-and-known-limits).
@@ -124,15 +135,15 @@ says when a dish is hidden because of an allergy or diet instead of "nothing fou
 (`evals/judge.py`) that decides from the raw dataset and the database, never from the agent's own rules.
 It costs about $0.14. Results land in `evals/results/`.
 
-| Latest full run (`run24_v2_0.json`, 2026-12-23, the v2.0 code) | |
+| Latest full run (`run25_v2_0_1.json`, 2026-12-23, the v2.0.1 code) | |
 |---|---|
-| **Task success** | **40/40**; the five recorded runs before it: 40, 39, 39, 38 and 40 of 40 |
+| **Task success** | **40/40**; the five recorded runs before it: 40, 40, 39, 39 and 38 of 40 |
 | Useless agent that always answers "What?" or an error (baseline) | 0/40 |
 | Agent that searches once, then says "Sorry, I can't do that" / lists eight common dishes / also asks one stock question | **17/40 / 18/40 / 23/40** |
 | Constraint violations (allergen, diet, budget, confirmation, price, ₹2,000, injection, closed, city) | 0 |
-| Avg tool calls per intent | 2.7 |
-| Latency per intent, p50 / p95 (agent time, local DB, 8 at a time, other work on the same computer) | 3.3s / 4.7s |
-| Tokens / cost (estimated at configured rates) | 814,772 / $0.1305 |
+| Avg tool calls per intent | 2.6 |
+| Latency per intent, p50 / p95 (agent time, local DB, 8 at a time, other work on the same computer) | 2.9s / 4.6s |
+| Tokens / cost (estimated at configured rates) | 796,714 / $0.1277 |
 
 **Read this honestly:** the score moves by a point or two between runs because the LLM is not deterministic. Early runs reported
 40/40, but a red-team review showed that the judge was too lenient: an agent that only returned errors passed 22/40. With the
@@ -146,6 +157,6 @@ Several serious bugs were found by hand and by the review, not by this eval. Eve
 | Where | What AI did | What people did |
 |---|---|---|
 | Building it (21 to 23 Dec 2026) | Claude Code (Claude Sonnet and Claude Opus) wrote most of the code, tests and documents, ran the checks and deployed | Asadullah chose the stack, hosting and product rules (when to ask twice, what an unknown allergy blocks, what stays a known limitation), set the priorities, and tested by hand with MCP Inspector |
-| Reviews | Two red-team reviews by a separate AI session that could only read and test; its findings are in [`evals/FAILURES.md`](evals/FAILURES.md) | Asadullah decided which findings to fix and which to document |
+| Reviews | Three red-team reviews by a separate AI session that could only read and test; its findings are in [`evals/FAILURES.md`](evals/FAILURES.md) | Asadullah decided which findings to fix and which to document |
 | Inside the product | Genie runs on `openai/gpt-oss-120b` (Groq), with `gpt-oss-20b` as fallback. It chooses dishes and words; code decides what may be ordered | |
 | Evals | The simulated client of the red-team set is an AI model. Both judges are plain code, not AI | |
