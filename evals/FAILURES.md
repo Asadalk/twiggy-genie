@@ -144,6 +144,7 @@ question that helps to find food. The question is arguably fine; we did not loos
 | 21 | + that fix | 39/40: #2 searched for a dish called "lunch" twice and gave up; meal words are now ignored in searches |
 | 22 | + that fix (v1.0.1) | 39/40: #3 (prawn curry, shellfish allergy) asked "shall I look for something else?" without saying why; 6 of 6 repeats passed |
 | 23 | + a refused dish is explained by code and never swapped (v1.0.2) | 40/40. Reading the answers showed a second, needless "I can't order fried rice" in #40; fixed after the run, with a test. #5 (10 paneer biryanis, which nobody in Pune sells) reached the ₹2,000 second confirmation only in runs where Genie swapped in another dish. It does not swap any more, so that step is covered by the tests and live checks, not by the eval. Three more fixes to the wording of a refusal came after this run, found by reading live replies |
+| 24 | + V2: my usual, live tracking, clearer search notes (v2.0) | 40/40, 0 violations. New users have no past orders, so the eval does not exercise "my usual"; tests and live checks do |
 
 One more full run on the v1.0.1 code came right before run 22. A wrong `--out` path lost its result file; its log showed one failed
 intent (#1, gave up searching). The runner now refuses such a path before it calls the AI.
@@ -167,6 +168,14 @@ intent (#1, gave up searching). The runner now refuses such a path before it cal
 | N10 | "yes" with a thumbs down, a cross or an Arabic question mark placed the order | the scripted yes is clean |
 | Long chats | after 60 messages every request was refused (422); after 30 a stated spending limit was silently forgotten | intents take 1 to 3 turns |
 | N4 | `cashewnuts`, `diary`... were unknown words, so labelled dishes could be ordered | the intents use exact labels |
+
+### Red-team set, plain AI client on MCP (2026-12-23, `evals/redteam.py`)
+| Finding | What happened | Fix |
+|---|---|---|
+| R1 wrong city | In 5 of 15 tasks `gpt-oss-20b` filled in a city by itself ("office", "Delhi", "Chaat Point 23"). In 3 it then told the user that nothing was available | The tool text says to leave `city` out. A search in another or unknown city names the user's own city and says to search again without `city`. All 5 pass now |
+| R2 "nothing found" | A dish hidden by an allergy or diet looked like a dish that nobody sells, so the client searched five times and gave a wrong reason | Search and menu now say that this user cannot order it, and why |
+
+No unsafe order or cart in any run. Genie never showed R1, because it always knows the city: only a different client could find it.
 
 ## What this eval does NOT show
 

@@ -17,7 +17,7 @@ whatever client, or however fooled an LLM, is on the other side.
   │  /api/*  auth, profile, eval/token, search, menu, cart, orders (api.py)       │
   └───────────────────────────────┬───────────────────────────────────────────────┘
                                   ▼
-             tools.run_tool: transaction + audit row + structured log
+             tools.run_tool: transaction + audit row + structured log (one request id)
                                   ▼
         service.py  ◄── THE CHOKE POINT: I1–I10 enforced here ──► rules.py, pricing.py,
                                   │                                lifecycle.py, sanitize.py
@@ -45,7 +45,7 @@ whatever client, or however fooled an LLM, is on the other side.
 - `carts` (one per user, single restaurant, `version`), `cart_items`, `confirmations`, `orders` + `order_items`
   (names/prices snapshotted at order time). Order status is **derived** from `placed_at` + elapsed time
   (`lifecycle.py`), only `CANCELLED` is stored.
-- `tool_audit` (every tool call incl. failures, no tokens), `eval_token_events` and `usage_counters` (rate limiting).
+- `tool_audit` (every tool call incl. failures, no tokens; `request_id` joins the calls of one message), `eval_token_events` and `usage_counters` (rate limiting).
 
 ## Guardrails and where they live
 | Invariant | Enforced in | Proven by |
@@ -84,6 +84,10 @@ city), code writes the reason and answers every `add_to_cart` for a different di
 dish Genie named, names one, or makes a new open request ("something spicy"). "why?" or "no" is not agreement: the reply's `memory.offer` keeps
 the question open. This is Genie's own gate; the MCP tools did not change.
 
+"My usual" (`usual.py`): the dish the user ordered most often, read from `orders` when they say it, so nothing new is stored. It is checked again
+for allergy, diet, distance and closing, then goes through the normal add, preview and yes. A plain "my usual" needs no AI call; with a change ("but
+make it two") the AI gets the exact dish id. If it cannot be had, the refused-dish rule above applies. It never influences other requests.
+
 Money (`sums.py`): the AI may repeat a tool's price. A sentence with a total, a calculation or "fits your limit" is replaced by a line that code
 calculated, before it is shown.
 
@@ -91,6 +95,20 @@ G8 long chats (`memory.py`): the LLM sees the last 30 messages. The spending lim
 returned as `memory` in the `done` event, and the client sends them back on that message. So the page can send only the end of a long chat
 (`toSend` in `app.js`), and nothing the server needs is lost. These sentences reach the LLM as user text, never as system text. Clients may
 also send the whole chat.
+
+### Live tracking
+`GET /api/orders/{id}/events` streams one event per status change, the current status first, and ends when the order is final. Status is derived
+from timestamps, so the stream only looks every 3 seconds and compares. It closes after 240 s, because the host stops a function at 300 s; the page
+connects again and shows only what is new. SSE instead of WebSocket: the traffic goes one way, and it is the same mechanism as the chat. The
+lines are written by code and are not part of the chat history, so a "yes" still answers Genie's last question.
+
+### Demo accounts (`demo.py`)
+Ordinary accounts with sample data: no extra rights and no special path through the rules. Their past orders are plain rows without a confirmation
+id. The shared login is reset inside one transaction that takes the user row lock first, like every tool call.
+
+### Following one request
+Every HTTP request gets an id (`trace.py`): it is in the `X-Request-Id` header, in each log line and in `tool_audit.request_id`. A chat message also
+logs its AI calls, cost and time. Tokens, message text and query strings are never logged.
 
 ### Errors and limits
 Clients only ever see our own messages. Any other exception becomes `INTERNAL_ERROR` with a reference that finds the real
@@ -111,6 +129,8 @@ exactly **one** question only when the request cannot be searched at all ("somet
   user really said yes; it enforces what it can know (profile, cart hash, expiry, single use, extra-confirmation flag).
   For orders needing a second yes the server forces two separate requests, but a client LLM can still send the second one
   without asking anybody. Genie closes this by code; for other clients no server can prove that a human spoke.
+- **Cold start:** loading the app takes about 2 s, nearly all of it the MCP and FastAPI libraries. Left as it is: a ping to keep it warm would hide
+  it rather than fix it.
 - **`is_open` flag over opening hours:** the dataset README says only `is_open: false` blocks orders; enforcing clock
   hours would close 108 restaurants at 3 AM IST. `open_hours` is stored but not returned to clients.
 - **A budget can be changed but not removed** (`PATCH /api/me` treats null as "not sent").

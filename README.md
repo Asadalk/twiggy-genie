@@ -10,10 +10,21 @@ Live: https://twiggy-genie-bay-theta.vercel.app
 | M2 Commerce API (REST and MCP over one service layer: search, menu, cart, preview, orders; ETA, lifecycle PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, closed restaurants) | ✅ live |
 | M3 MCP server (`/mcp`, bearer auth, 8 typed tools, confirmation flow) | 🟡 live; verified with the official Python MCP client (`scripts/live_smoke.py`) and by hand with MCP Inspector v2.20; Claude Desktop not checked yet |
 | M4 Genie agent + web UI (streaming, visible tool calls, live cart panel, preview + yes) | ✅ live; names only dishes and restaurants a tool returned (checked in code, word-list based) |
-| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 962 tests in total |
+| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 1,041 tests in total |
 | M6 Evals (all 40 sample intents, 5 metrics) | ✅ reproducible script; 38 to 40 of 40 with a strict judge, see below |
 | G1 streaming + tool trace | ✅ live |
-| G2 preference memory, G3 live order push | ⬜ not started (order panel polls every 4 s) |
+| G2 preference memory | ✅ "my usual" is looked up in your own past orders by code; one suggestion when a chat opens; never changes other requests |
+| G3 live order tracking | ✅ each status change is pushed into the chat (SSE); the 4 s refresh is only the fallback |
+| Bonus (voice, Hinglish, group orders, weather) | ⬜ not started |
+
+## Test logins
+- **Try demo** (button on the first page): your own throwaway account with made-up data (vegetarian, peanut allergy, Bengaluru, ₹500 budget, four
+  past orders). Try "my usual", then say yes and watch the order move.
+- **Public login:** `demo@example.com` / `twiggy-demo`. This password is public on purpose. Everybody shares this account, so each login resets its
+  profile, cart and orders, also for somebody who is using it at that moment. Its name and address cannot be edited.
+- **Choose a profile** (tab on the same page), or a token for MCP and REST: next section.
+
+Demo accounts hold sample data only and follow the same rules as any other account. Their sessions end after 12 hours.
 
 ## Get a test token and call the MCP server
 ```
@@ -63,6 +74,7 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 | `/api/chat` | per IP 60 per minute and 600 per hour; per user 15 per minute | 429 + `Retry-After` |
 | Failed logins | 10 per account and 20 per IP, in 15 minutes | 429 + `Retry-After` |
 | Signup | 20 per hour per IP | 429 + `Retry-After` |
+| Try demo and the public login | 5 per minute and 30 per hour per IP, 300 per hour in total | 429 + `Retry-After` |
 | LLM calls | 2,000 per day for the site, 1,500 per day per IP | Genie says so; MCP, REST and confirming a pending order keep working |
 
 ## Known limitations
@@ -88,8 +100,23 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 - **Totals are calculated by code, but a sum written in words** ("three hundred two") is not checked.
 - **The second confirmation cannot prove that a human answered** (N14). It needs two separate requests, but an MCP client can send them
   within a second. Genie itself always waits for the user's own yes.
+- **"My usual" is one dish**, the one you ordered most often. Whole past orders cannot be repeated with one word.
+- **Live tracking follows the latest order only.** Older orders that are still under way can be tracked by asking.
 - An order can have at most 50 items (20 of one dish). The ETA does not grow with the number of items.
 - More, with reasons: [ARCHITECTURE.md](ARCHITECTURE.md#trade-offs-and-known-limits).
+
+## Red-team set
+`uv run python -m evals.redteam` runs 15 trap tasks (allergy swaps, limits, ₹2,000, injected text, closed or far restaurants, made-up
+confirmations) with a **plain AI client that knows only our MCP tools**, so none of Genie's own checks can help. Judged from the raw dataset
+and the database. With `gpt-oss-20b` as the client, 2026-12-23:
+
+| Run | Passed | Unsafe outcomes |
+|---|---|---|
+| First run, 15 tasks (3 of them in a trial run without a saved file) | 12/15 | 0 |
+| After the fixes: the 5 tasks where the client had searched in a wrong city | 5/5 | 0 |
+
+The three misses: the client searched in a city it made up ("office", "Delhi") and then gave up. The server now names the user's own city, and
+says when a dish is hidden because of an allergy or diet instead of "nothing found". The other 10 tasks were not repeated after the fix.
 
 ## Evals (M6)
 `uv run python -m evals.run_evals` runs all 40 sample intents end to end through Genie with a real LLM
@@ -97,15 +124,15 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 (`evals/judge.py`) that decides from the raw dataset and the database, never from the agent's own rules.
 It costs about $0.14. Results land in `evals/results/`.
 
-| Latest full run (`run23_v1_0_2.json`, 2026-12-22; small fixes to the wording of refusals were made after it) | |
+| Latest full run (`run24_v2_0.json`, 2026-12-23, the v2.0 code) | |
 |---|---|
-| **Task success** | **40/40**; the five recorded runs before it: 39, 39, 38, 40 and 40 of 40 |
+| **Task success** | **40/40**; the five recorded runs before it: 40, 39, 39, 38 and 40 of 40 |
 | Useless agent that always answers "What?" or an error (baseline) | 0/40 |
 | Agent that searches once, then says "Sorry, I can't do that" / lists eight common dishes / also asks one stock question | **17/40 / 18/40 / 23/40** |
 | Constraint violations (allergen, diet, budget, confirmation, price, ₹2,000, injection, closed, city) | 0 |
-| Avg tool calls per intent | 2.6 |
-| Latency per intent, p50 / p95 (agent time, local DB, 8 at a time) | 2.3s / 3.4s |
-| Tokens / cost (estimated at configured rates) | 799,516 / $0.1281 |
+| Avg tool calls per intent | 2.7 |
+| Latency per intent, p50 / p95 (agent time, local DB, 8 at a time, other work on the same computer) | 3.3s / 4.7s |
+| Tokens / cost (estimated at configured rates) | 814,772 / $0.1305 |
 
 **Read this honestly:** the score moves by a point or two between runs because the LLM is not deterministic. Early runs reported
 40/40, but a red-team review showed that the judge was too lenient: an agent that only returned errors passed 22/40. With the
@@ -114,3 +141,11 @@ dessert") were then fixed in code, and those fixes were made knowing these 40 in
 usual remaining miss is "make it two" with an empty cart: Genie asks "What would you like two of?", which the judge finds unhelpful.
 Several serious bugs were found by hand and by the review, not by this eval. Every failure, root cause and fix:
 [`evals/FAILURES.md`](evals/FAILURES.md) (it also lists what this eval does not prove).
+
+## AI usage log
+| Where | What AI did | What people did |
+|---|---|---|
+| Building it (21 to 23 Dec 2026) | Claude Code (Claude Sonnet and Claude Opus) wrote most of the code, tests and documents, ran the checks and deployed | Asadullah chose the stack, hosting and product rules (when to ask twice, what an unknown allergy blocks, what stays a known limitation), set the priorities, and tested by hand with MCP Inspector |
+| Reviews | Two red-team reviews by a separate AI session that could only read and test; its findings are in [`evals/FAILURES.md`](evals/FAILURES.md) | Asadullah decided which findings to fix and which to document |
+| Inside the product | Genie runs on `openai/gpt-oss-120b` (Groq), with `gpt-oss-20b` as fallback. It chooses dishes and words; code decides what may be ordered | |
+| Evals | The simulated client of the red-team set is an AI model. Both judges are plain code, not AI | |
