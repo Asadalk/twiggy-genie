@@ -1,23 +1,27 @@
 """Click through the web UI in a real browser (Edge must be installed; no LLM call is needed except --genie).
-Checks: the second confirmation survives the page's own refresh and a full page reload.
+Checks: the second confirmation survives the page's own refresh and a full page reload; "Try demo", "my usual" and live tracking.
 
     uv run --with playwright python scripts/ui_check.py https://your-app.vercel.app [--genie]"""
+import os
 import sys
 
 import httpx
 from playwright.sync_api import sync_playwright
 
 BASE = sys.argv[1].rstrip("/")
+BYPASS = {"x-vercel-protection-bypass": k} if (k := os.environ.get("VERCEL_AUTOMATION_BYPASS_SECRET")) else {}
 
 
 def mcp(tok, name, args):
-    r = httpx.post(f"{BASE}/mcp", timeout=30, headers={"Authorization": f"Bearer {tok}", "Accept": "application/json, text/event-stream"},
+    r = httpx.post(f"{BASE}/mcp", timeout=30, headers={**BYPASS, "Authorization": f"Bearer {tok}", "Accept": "application/json, text/event-stream"},
                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}).json()
     return r["result"]["structuredContent"]
 
 
 with sync_playwright() as p:
     page = p.chromium.launch(channel="msedge").new_page(viewport={"width": 1300, "height": 850})
+    if key := os.environ.get("VERCEL_AUTOMATION_BYPASS_SECRET"):        # a protected Vercel build; never printed
+        page.route(f"{BASE}/**", lambda r: r.continue_(headers={**r.request.headers, "x-vercel-protection-bypass": key}))
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(BASE)
@@ -48,6 +52,34 @@ with sync_playwright() as p:
     page.click("#send")                                          # second yes, after refresh AND reload
     page.wait_for_function("document.querySelector('#order-body .badge')", timeout=30000)
     print("second yes after reload: order", page.inner_text("#order-body .badge"))
+
+    page.click("#btn-logout")                                    # ---- V2: demo account, usual, live tracking (no AI call)
+    page.click("#btn-demo")
+    page.wait_for_selector("#btn-usual", timeout=30000)
+    assert "sample data" in page.inner_text("#profile-line")
+    print("try demo ok; suggestion:", page.inner_text("#btn-usual"))
+    page.click("#btn-usual")
+    page.wait_for_selector(".card .ok", timeout=30000)
+    page.wait_for_function("!state.busy")
+    page.click(".card .ok")
+    page.wait_for_function("!state.busy && document.querySelector('#messages').innerText.includes('Order placed')", timeout=30000)
+    page.wait_for_selector(".msg.update", timeout=60000)         # pushed by the server: nobody asked for it
+    print("pushed into the chat:", page.inner_text(".msg.update"))
+    n = page.evaluate("state.history.length")
+    assert n == 4, f"a status line must not enter the conversation ({n} messages)"
+    if "--until-delivered" in sys.argv:
+        page.wait_for_function("document.querySelector('#order-body .badge')?.innerText === 'DELIVERED'", timeout=60000)
+        got = page.eval_on_selector_all(".msg.update", "els => els.map(e => e.innerText)")
+        print(*got, sep="\n")
+        assert len(got) == len(set(got)) == 4, got
+    page.click("#btn-logout")
+    page.click('[data-tab="login"]')
+    page.fill("#form-login input[name=email]", "demo@example.com")
+    page.fill("#form-login input[name=password]", "twiggy-demo")
+    page.click("#form-login button[type=submit]")
+    page.wait_for_selector("#btn-usual", timeout=30000)
+    assert "Shared demo account" in page.inner_text("#profile-line")
+    print("public login ok")
     if len(sys.argv) > 2 and sys.argv[-1].endswith(".png"):
         page.screenshot(path=sys.argv[-1])
     assert not errors, errors

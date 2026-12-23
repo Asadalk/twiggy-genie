@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import time
 from datetime import timedelta
 from typing import Annotated, Literal
@@ -13,7 +14,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
 
-from twiggy import agent, auth, lifecycle, limits, tools, usual
+from twiggy import agent, auth, demo, lifecycle, limits, tools, usual
 from twiggy.address import address_problem, default_address
 from twiggy.allergens import normalize_allergens
 from twiggy.config import settings
@@ -21,8 +22,10 @@ from twiggy.db import connect
 from twiggy.errors import ToolError, internal_error
 from twiggy.llm import GroqLLM, LLMError
 from twiggy.schemas import CartView, MenuResult, OrderOut, PreviewResult, SearchResult, TrackResult
+from twiggy.trace import event
 
 router = APIRouter(prefix="/api")
+log = logging.getLogger("twiggy.chat")
 
 Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
 PLAIN = r"^[^\x00-\x1f\x7f]*$"               # no control characters: Postgres rejects NUL
@@ -86,7 +89,8 @@ CurrentUser = Annotated[dict, Depends(current_user)]
 def _public(user: dict) -> dict:
     return {"id": str(user["id"]), "email": user["email"], "name": user["name"], "diet": user["diet"],
             "allergens": sorted(auth.profile_of(user).allergens), "city": user["city"], "address": user["address_text"],
-            "budget": user["budget_paise"] // 100 if user["budget_paise"] else None}
+            "budget": user["budget_paise"] // 100 if user["budget_paise"] else None,
+            "demo": user["name"] == demo.NAME and user["is_eval"], "shared": demo.is_public_email(user["email"])}
 
 
 def _ip_hash(request: Request) -> str:
@@ -130,8 +134,23 @@ def eval_token(body: EvalTokenIn, request: Request) -> dict:
     return {"token": token}
 
 
+@router.post("/demo")
+def try_demo(request: Request) -> dict:
+    """One click: a throwaway account of your own with made-up past orders."""
+    _demo_limit(request)
+    with connect() as conn:
+        return {"token": demo.new_visitor(conn)}
+
+
+def _demo_limit(request: Request) -> None:
+    _limit(limits.DEMO_PER_IP, _ip_hash(request), "demo sign-ins from this network")
+    _limit(limits.DEMO_ALL, "all", "demo sign-ins")
+
+
 @router.post("/auth/signup")
 def signup(body: SignupIn, request: Request) -> dict:
+    if demo.is_public_email(body.email):
+        raise HTTPException(409, {"error": "email_taken", "message": "Email already registered."})
     _limit(limits.SIGNUP_PER_IP, _ip_hash(request), "new accounts from this network")
     try:
         with connect() as conn:
@@ -150,6 +169,10 @@ def signup(body: SignupIn, request: Request) -> dict:
 def login(body: LoginIn, request: Request) -> dict:
     # Only failures count. The attempt is counted BEFORE the password check (parallel guesses cannot slip past)
     # and given back on success.
+    if demo.is_public_login(body.email, body.password):        # no per-account lock here: its password is public anyway
+        _demo_limit(request)
+        with connect() as conn:
+            return {"token": demo.public_login(conn)}
     ip, email = _ip_hash(request), hashlib.sha256(body.email.lower().encode()).hexdigest()[:32]
     _limit(limits.LOGIN_FAILS_PER_IP, ip, "failed logins")
     _limit(limits.LOGIN_FAILS_PER_EMAIL, email, "failed logins")
@@ -182,6 +205,10 @@ def my_usual(user: CurrentUser) -> dict:
 
 @router.patch("/me")
 def update_me(patch: ProfilePatch, user: CurrentUser) -> dict:
+    if demo.is_public_email(user["email"]) and ((patch.name is not None and patch.name != user["name"])
+                                                or (patch.address is not None and patch.address.strip() not in ("", user["address_text"]))):
+        raise HTTPException(403, {"error": "shared_account", "message": "This demo login is shared by everybody, so its name and address "
+                                  "cannot be changed. Use \"Try demo\" to get an account of your own."})
     try:
         with connect() as conn:
             # re-read under a lock, so two edits at the same moment cannot undo each other
@@ -355,6 +382,9 @@ def chat(body: ChatIn, request: Request, user: CurrentUser) -> StreamingResponse
     async def events():
         try:
             async for ev in agent.chat_turn(user, body.messages, limits.MeteredLLM(GroqLLM(), ip)):
+                if ev["type"] == "done":
+                    log.info(event("chat_turn", user=str(user["id"])[:8], tool_calls=ev["tool_calls"], llm_calls=ev["usage"]["llm_calls"],
+                                   cost_usd=ev["cost_usd"], ms=ev["latency_ms"], previewed=ev["preview_shown"], ordered=ev["order_placed"]))
                 yield f"data: {json.dumps(ev, ensure_ascii=False, default=str)}\n\n"
         except LLMError as e:
             yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"

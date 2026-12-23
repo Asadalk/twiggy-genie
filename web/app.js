@@ -51,10 +51,11 @@ function initAuth() {
   }));
   const go = (fn) => async (e) => {
     e.preventDefault(); $("#auth-error").textContent = "";
-    try { const { token } = await fn(new FormData(e.target)); state.token = token; localStorage.setItem("twiggy_token", token); await enter(); }
+    try { const { token } = await fn(e.type === "submit" ? new FormData(e.target) : null); state.token = token; localStorage.setItem("twiggy_token", token); await enter(); }
     catch (err) { $("#auth-error").textContent = err.message; }
   };
   const profile = (f, box) => ({ diet: f.get("diet"), city: f.get("city"), allergens: picked(box), budget: f.get("budget") ? Number(f.get("budget")) : null });
+  $("#btn-demo").addEventListener("click", go(() => api("/api/demo", { method: "POST" })));
   $("#form-guest").addEventListener("submit", go((f) => api("/api/eval/token", { method: "POST", body: JSON.stringify(profile(f, $("#allergens-guest"))) })));
   $("#form-signup").addEventListener("submit", go((f) => api("/api/auth/signup", { method: "POST", body: JSON.stringify({
     ...profile(f, $("#allergens-signup")), email: f.get("email"), password: f.get("password"), name: f.get("name") || "", address: f.get("address") || "" }) })));
@@ -95,13 +96,13 @@ async function suggestUsual() {
 
 function logout() {
   localStorage.removeItem("twiggy_token"); sessionStorage.removeItem("twiggy_chat"); state.token = null; state.me = null; state.history = [];
-  stopLive(); $("#messages").innerHTML = "";
+  stopLive(); $("#messages").innerHTML = ""; $("#suggest").classList.remove("hidden"); $("#btn-usual")?.remove();
   $("#app").classList.add("hidden"); $("#auth").classList.remove("hidden");
 }
 
 function renderProfileLine() {
   const m = state.me, al = m.allergens.length ? m.allergens.map(label).join(", ") : "none";
-  $("#profile-line").textContent = `${m.diet} · allergies: ${al} · ${m.city}` + (m.budget ? ` · budget ₹${m.budget}` : "");
+  $("#profile-line").textContent = (m.shared ? "Shared demo account, sample data · " : m.demo ? "Demo account, sample data · " : "") + `${m.diet} · allergies: ${al} · ${m.city}` + (m.budget ? ` · budget ₹${m.budget}` : "");
 }
 
 /* ---------- chat rendering ---------- */

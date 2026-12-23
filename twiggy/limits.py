@@ -27,6 +27,9 @@ CHAT_PER_USER = [Limit("chat-user-min", 15, 60)]
 LOGIN_FAILS_PER_IP = [Limit("login-ip", 20, 900)]
 LOGIN_FAILS_PER_EMAIL = [Limit("login-email", 10, 900)]
 SIGNUP_PER_IP = [Limit("signup-ip", 20, 3600)]
+# "Try demo" and the public login: each one writes a few rows
+DEMO_PER_IP = [Limit("demo-min", 5, 60), Limit("demo-hour", 30, 3600)]
+DEMO_ALL = [Limit("demo-all-hour", 300, 3600)]
 DAY = 86400
 
 

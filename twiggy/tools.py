@@ -12,6 +12,7 @@ from twiggy import service
 from twiggy.db import connect
 from twiggy.errors import ToolError, internal_error
 from twiggy.restrictions import tighten
+from twiggy.trace import event, request_id
 
 log = logging.getLogger("twiggy.tools")
 
@@ -70,11 +71,10 @@ def _run_audited(user: dict, tool: str, fn, args: dict, audit: bool):
         ms = int((time.perf_counter() - t0) * 1000)
         if audit:
             conn.execute(
-                "INSERT INTO tool_audit(user_id,tool,args,ok,error_code,ms) VALUES (%s,%s,%s,%s,%s,%s)",
+                "INSERT INTO tool_audit(user_id,tool,args,ok,error_code,ms,request_id) VALUES (%s,%s,%s,%s,%s,%s,%s)",
                 (user["id"], tool, json.dumps(args, default=str), err is None,
-                 err.code if err else None, ms))
-    log.info(json.dumps({"event": "tool_call", "tool": tool, "user": str(user["id"])[:8],
-                         "ok": err is None, "error": err.code if err else None, "ms": ms}))
+                 err.code if err else None, ms, request_id.get()))
+    log.info(event("tool_call", tool=tool, user=str(user["id"])[:8], ok=err is None, error=err.code if err else None, ms=ms))
     if err:
         raise err
     return res

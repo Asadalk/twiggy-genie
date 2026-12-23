@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from twiggy.api import router
 from twiggy.errors import internal_error
 from twiggy.mcp_server import BearerAuth, build_mcp
+from twiggy.trace import RequestTrace
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 WEB = Path(__file__).resolve().parent.parent / "web"
@@ -24,6 +25,7 @@ def create_app() -> FastAPI:
             yield
 
     app = FastAPI(title="Twiggy", lifespan=lifespan)
+    app.add_middleware(RequestTrace)
     app.include_router(router)
 
     @app.exception_handler(Exception)

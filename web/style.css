@@ -105,3 +105,5 @@ dialog .row{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
 
 /* order status pushed by the server (not part of the conversation) */
 .msg.bot.update { background: none; border: 1px dashed currentColor; opacity: .8; font-size: .9em; }
+.try{display:flex;align-items:center;gap:14px;margin:0 0 1.2em}
+.try .primary{flex:none}

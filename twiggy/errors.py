@@ -4,6 +4,8 @@ short reference and replaced by `internal_error`, so its text never reaches a cl
 import logging
 import secrets
 
+from twiggy.trace import request_id
+
 log = logging.getLogger("twiggy.errors")
 
 
@@ -22,6 +24,6 @@ class ToolError(Exception):
 def internal_error(where: str, exc: BaseException) -> ToolError:
     """Log the real error (server logs only) and return a safe one that carries the same reference."""
     ref = secrets.token_hex(4)
-    log.error("internal error %s in %s", ref, where, exc_info=exc)
+    log.error("internal error %s in %s (request %s)", ref, where, request_id.get(), exc_info=exc)
     return ToolError("INTERNAL_ERROR", f"Something went wrong on our side (reference {ref}). Please try again. If you were "
                      "placing an order, call track_order first to see whether it went through.", reference=ref)
