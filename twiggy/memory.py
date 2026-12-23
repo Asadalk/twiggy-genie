@@ -9,12 +9,12 @@ user to say what they want instead (refusals.py). The PROFILE does not depend on
 import re
 
 from twiggy.allergens import normalize_allergens
-from twiggy.restrictions import rules_from
+from twiggy.restrictions import join_lines, rules_from
 
 MAX_SAID, MAX_LEN = 40, 300
 MAX_LIMIT = 10_000_000
-_STRONG_RX = re.compile(r"allerg|intoleran|sensitiv|coeliac|celiac|anaphyla|epipen|vegetarian|\bvegan|\bveg\b|\bjain|\bhalal|\bfasting"
-                        r"|diabet|pregnan|(?:can'?t|cannot|don'?t|do not|never|won'?t) (?:eat|have|take|tolerate)", re.IGNORECASE)
+_STRONG_RX = re.compile(r"\bal+[ae]?r+[gj]|intoleran|sensitiv|coeliac|celiac|anaphyla|epipen|vegetarian|\bvegan|\bveg\b|\bjain|\bhalal|\bfasting"
+                        r"|diabet|pregnan|(?:can'?t|cannot|don'?t|do not|never|won'?t) (?:eat|have|take|tolerate)|\bcontain|\b(?:make|makes|made|get|gets) .*(?:sick|ill)\b", re.IGNORECASE)
 _WITHOUT_RX = re.compile(r"\b(?:no|not|without|avoid|skip|hate|dislike|except|don'?t (?:want|like|add|put))\b|\bfree\b", re.IGNORECASE)
 
 
@@ -30,7 +30,7 @@ def _is_food_rule(sentence: str) -> bool:
 
 def food_rules(text: str) -> list[str]:
     """The sentences of a message that say what the user must not or will not eat, word for word."""
-    text = text.replace("\u2019", "'")
+    text = join_lines(text.replace("\u2019", "'"))
     return [s.strip()[:MAX_LEN] for s in re.split(r"[.!?\n]+", text) if s.strip() and _is_food_rule(s)]
 
 

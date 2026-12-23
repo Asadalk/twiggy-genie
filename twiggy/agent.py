@@ -290,8 +290,9 @@ def _system_message(user: dict, st: TurnState) -> str:
     if rules := named(st.rules):
         limit += (f"\nFOOD RULES from this chat, enforced by the app for the whole order on top of the profile: {rules}. "
                   "Search results already follow them, so never put words like jain, veg or an allergen into dish_query. "
-                  "Somebody else's allergy covers all dishes and ends when the order is placed. If the user wants a rule gone, they "
-                  "must say so plainly, e.g. \"I'm not allergic to X\", \"dairy is fine\" or \"non veg is ok\".")
+                  "Somebody else's allergy covers all dishes and ends when the order is placed. The app decides when a rule ends and tells "
+                  "the user itself; never say that one is gone. It ends only when the user takes back that item for that person, "
+                  "e.g. \"I'm not allergic to X\" or \"my wife is not allergic to X\".")
     if st.request.refused:
         limit += (f"\nCANNOT BE ORDERED. The app itself tells the user this at the top of your reply: \"{st.request.reason()}\" Do not repeat "
                   "it. Search for the closest alternatives, offer 1-2 of them by name and ask which one they want. Do not add a different dish now.")
@@ -598,7 +599,21 @@ async def _usual(user: dict, st: TurnState, t0: float) -> AsyncIterator[dict]:
 
 
 async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]:
-    """One user turn. Yields UI events (dicts)."""
+    """One user turn. Yields UI events (dicts). If this message released a food rule of the chat, or sounded like it but
+    did not, code says so first, whoever writes the rest of the reply."""
+    hist = clean_history(history)
+    note = chat_rules(hist, (profile_of(user).allergens, user["diet"])).note if hist and hist[-1]["role"] == "user" else ""
+    said = False
+    async for ev in _turn(user, history, llm):
+        if note and not said and ev["type"] in ("token", "done"):
+            said = True
+            yield {"type": "token", "text": note}
+        if ev["type"] == "retract":
+            said = False                                       # the page removes everything, so say it again
+        yield {**ev, "text": note + ev["text"]} if note and ev["type"] == "done" else ev
+
+
+async def _turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]:
     t0 = time.perf_counter()
     hist = clean_history(history)
     if not hist or hist[-1]["role"] != "user":
