@@ -9,7 +9,6 @@ import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
-
 # only for a protected Vercel build; never printed
 BYPASS = {"x-vercel-protection-bypass": k} if (k := os.environ.get("VERCEL_AUTOMATION_BYPASS_SECRET")) else {}
 
