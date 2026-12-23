@@ -78,14 +78,14 @@ async def test_search_hides_what_the_chat_forbids():
     assert found and not any({"tree_nut", "peanut"} & set(d["allergens"]) for r in found for d in r["matching_dishes"])
 
 
-async def test_rule_survives_a_long_chat_and_a_correction_lifts_only_the_chat_rule():
+async def test_rule_survives_a_long_chat_and_a_correction():
     u, h = mkuser("nonveg", city="Mumbai"), []
     await chat(u, h, "I'm allergic to cashews")
     await small_talk(u, h)
     ev, _ = await chat(u, h, "biryani", try_add())
     assert results(ev)[0] == REFUSED
     ev, _ = await chat(u, h, "I'm not allergic to cashews, sorry. biryani", try_add())
-    assert results(ev)[0] == ADDED
+    assert results(ev)[0] == REFUSED and "New chat" in ev[-1]["text"]
 
 
 async def test_profile_is_never_loosened_and_the_user_is_told():
@@ -96,20 +96,10 @@ async def test_profile_is_never_loosened_and_the_user_is_told():
     assert got == ("add_to_cart", False, "DIET")
 
 
-async def test_my_not_allergic_does_not_lift_a_friends_allergy():
-    assert (await add_after("my friend is allergic to nuts", "I'm not allergic to nuts", "biryani"))[0] == REFUSED
-    assert (await add_after("my friend is allergic to nuts", "my friend is not allergic to nuts", "biryani"))[0] == ADDED
-    assert (await add_after("my friend is allergic to nuts", "nuts are fine", "biryani"))[0] == REFUSED
-    assert (await add_after("no nuts please", "nuts are fine", "biryani"))[0] == ADDED
-
-
-async def test_friends_allergy_ends_with_the_order_and_mine_does_not():
-    u, h = mkuser("nonveg"), []
-    await chat(u, h, "I'm allergic to egg and my friend is allergic to soy")
-    await chat(u, h, "a dosa", [[call("add_to_cart", dish_id=FINE)], [say("Here.")]])
-    ev, _ = await chat(u, h, "yes")
-    assert ev[-1]["order_placed"] and "no soy" in ev[-1]["text"]
-    assert ev[-1]["memory"]["rules"]["order"]["allergens"] == [] and ev[-1]["memory"]["rules"]["me"]["allergens"] == ["egg"]
+async def test_nothing_said_later_lifts_a_rule():
+    for later in ("I'm not allergic to nuts", "my friend is not allergic to nuts", "nuts are fine"):
+        for first in ("my friend is allergic to nuts", "no nuts please"):
+            assert (await add_after(first, later, "biryani"))[0] == REFUSED, (first, later)
 
 
 async def test_food_without_a_label_needs_the_second_yes():
@@ -231,8 +221,8 @@ SENTENCES = [
     ("I was told I'm allergic to eggs", ['egg'], None),
     ('allergic to nothing but peanuts', ['peanut'], None),
     ('My friend is veg. I eat non veg', [], 'veg'),
-    ("I'm veg. actually non veg is ok", [], None),
-    ('no dairy. dairy is fine', [], None),
+    ("I'm veg. actually non veg is ok", [], 'veg'),
+    ('no dairy. dairy is fine', ['dairy'], None),
     ("I'm allergic to dairy. dairy is fine", ['dairy'], None),
     ('my friend is allergic to egg. egg is ok for me', ['egg'], None),
     ("I'm allergic to peanuts and dust", ['peanut'], None),
@@ -259,7 +249,7 @@ def test_sentences(text, allergens, diet):
     from twiggy.restrictions import Rules, read
     r = Rules()
     read(text, r)
-    assert (sorted(r.all_allergens()), r.strictest_diet()) == (allergens, diet)
+    assert (sorted(r.allergens), r.diet) == (allergens, diet)
 
 
 def test_tighten_can_only_tighten():

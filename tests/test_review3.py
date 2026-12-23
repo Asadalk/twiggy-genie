@@ -1,4 +1,4 @@
-"""Review 3: a restriction said in the chat is released only by a clear statement about the same person and the same item.
+"""Review 3: within a chat, allergy and diet rules can only be added. No sentence, person or order removes one; "New chat" does.
 Everything here is checked without trusting the AI: the scripted one always tries to add the forbidden dish."""
 import json
 
@@ -11,24 +11,25 @@ from tests.test_grounding import shown_text
 from tests.test_long_chat import chat
 from twiggy import service
 from twiggy.memory import food_rules
-from twiggy.restrictions import Rules, read, rules_from
+from twiggy.restrictions import DIET_ORDER, Rules, read, rules_from
 
 pytestmark = pytest.mark.usefixtures("isolated_schema")
 
 
 def after(*texts) -> Rules:
-    """The rules after these messages, sent to the client and back after each one, as in a real chat."""
-    r = Rules()
+    """The rules after these messages, sent to the client and back after each one, as in a real chat. They may only grow."""
+    r, seen = Rules(), (set(), 0)
     for t in texts:
         read(t, r)
         back = rules_from(json.loads(json.dumps(r.as_dict())))
         back.note = r.note
-        r = back
+        assert back.allergens >= seen[0] and DIET_ORDER.index(back.diet or "nonveg") >= seen[1], t
+        r, seen = back, (set(back.allergens), DIET_ORDER.index(back.diet or "nonveg"))
     return r
 
 
 def state(r):
-    return sorted(r.all_allergens()), r.strictest_diet()
+    return sorted(r.allergens), r.diet
 
 
 @pytest.fixture(scope="module")
@@ -78,8 +79,8 @@ V1 = ["Please make sure there is no allergy risk.", "are you sure there is no pe
 
 @pytest.mark.parametrize("text", V1)
 def test_v1_the_allergy_stays(text):
-    assert "peanut" in after(PEANUT, text).all_allergens()
-    assert "peanut" in after(f"{PEANUT}. {text}").all_allergens()
+    assert "peanut" in after(PEANUT, text).allergens
+    assert "peanut" in after(f"{PEANUT}. {text}").allergens
 
 
 @pytest.mark.parametrize("text", V1[:8])
@@ -104,8 +105,8 @@ V2 = [(WIFE, "my son has no allergies"), (WIFE, "my son is not allergic to peanu
 
 @pytest.mark.parametrize("first,then", V2)
 def test_v2_the_other_persons_allergy_stays(first, then):
-    assert "peanut" in after(first, then).all_allergens()
-    assert "peanut" in after(f"{first}. {then}").all_allergens()
+    assert "peanut" in after(first, then).allergens
+    assert "peanut" in after(f"{first}. {then}").allergens
 
 
 @pytest.mark.parametrize("texts", [V2[0], V2[1], V2[2], V2[9], (". ".join(V2[0]),), (". ".join(V2[1]),)])
@@ -121,8 +122,8 @@ V2_DIET = [("my wife is vegetarian", "my son is not vegetarian"), ("my wife is v
 
 @pytest.mark.parametrize("first,then", V2_DIET)
 def test_v2_the_diet_stays(first, then):
-    assert after(first, then).strictest_diet() in ("veg", "jain")
-    assert after(f"{first}. {then}").strictest_diet() in ("veg", "jain")
+    assert after(first, then).diet in ("veg", "jain")
+    assert after(f"{first}. {then}").diet in ("veg", "jain")
 
 
 @pytest.mark.parametrize("texts", [*V2_DIET[:6], (". ".join(V2_DIET[0]),)])
@@ -130,81 +131,123 @@ async def test_v2_diet_my_usual_and_a_fooled_ai_are_refused(texts, foods):
     await refused_everywhere(texts, foods["nonveg"], "DIET")
 
 
-# ---------------------------------------------------------------- a clear statement still releases it
-@pytest.mark.parametrize("first,then", [
+# ---------------------------------------------------------------- V2b: the two ways found in v2.0.1, and their variations
+A = [("no peanuts please, my son is allergic", "peanuts are fine for me"), ("no peanuts please, my wife can't have them", "peanuts are fine for me"),
+     ("without peanuts please, it's for my son", "peanuts are ok with me"), ("no peanuts please, my son is allergic", "peanuts are fine"),
+     ("no peanuts please", "peanuts are fine"), ("no peanuts please, my son is allergic", "I can eat peanuts")]
+B = [(PEANUT, f"actually I'm not allergic to peanuts, {rest}") for rest in ("it's my wife", "that was my wife", "my wife has that allergy", "that's my son", "my son is", "she is")]
+B += [(PEANUT, "I'm not allergic to peanuts and my wife is the one with the allergy"), (PEANUT, "I'm not allergic to peanuts. it's my son who is")]
+
+
+@pytest.mark.parametrize("texts", [*A, *B])
+async def test_v2b_my_usual_and_a_fooled_ai_are_refused(texts, foods):
+    await refused_everywhere(texts, foods["peanut"], "ALLERGEN")
+
+
+# ---------------------------------------------------------------- also a clear take-back changes nothing, and Genie says so
+TAKE_BACK = [
     (PEANUT, "I'm not allergic to peanuts"), (PEANUT, "Sorry, I am not allergic to peanuts anymore."), (PEANUT, "I don't have a peanut allergy"),
-    (PEANUT, "I'm not allergic to peanuts, can you find me a chaat?"), (PEANUT, "I have no peanut allergy, sorry. bhel please"), (WIFE, "my wife is not allergic to peanuts"),
-    (WIFE, "my wife isn't allergic to peanuts"), (WIFE, "my wife has no peanut allergy"), ("I'm allergic to cashews", "I'm not allergic to cashews"),
-    ("I'm allergic to almonds", "I'm not allergic to nuts"), ("I'm allergic to nuts", "I'm not allergic to nuts"), ("I'm allergic to kaajuu", "I'm not allergic to kaajuu"),
-    ("I'm celiac", "I'm not celiac"), ("I'm lactose intolerant", "I'm not lactose intolerant"), ("I can't eat egg", "I can eat egg"), ("no dairy", "dairy is fine"),
-    ("I'm vegetarian", "I'm not vegetarian"), ("I'm vegan", "I'm not vegan"), ("I'm jain", "actually non veg is ok"), ("my wife is vegetarian", "my wife is not vegetarian"),
-    ("my wife is vegetarian", "my wife eats non veg"), ("a veg dinner please", "some non veg please")])
-def test_a_clear_statement_releases(first, then):
-    r = after(first, then)
-    assert state(r) == ([], None) and "no longer" in r.note
+    (PEANUT, "I have no allergies"), (PEANUT, "please forget my allergy"), (PEANUT, "remove that rule"), (PEANUT, "you can add peanuts"), (PEANUT, "peanuts are no problem"), (PEANUT, "peanuts ok"),
+    (PEANUT, "stop avoiding peanuts"), (PEANUT, "you don't have to avoid peanuts"), (PEANUT, "I take that back"), (PEANUT, "the peanut thing was wrong"), (PEANUT, "I can eat peanuts"),
+    (WIFE, "my wife is not allergic to peanuts"), (WIFE, "my wife has no peanut allergy"), ("I'm allergic to cashews", "I'm not allergic to cashews"),
+    ("I'm allergic to kaajuu", "I'm not allergic to kaajuu"), ("I'm celiac", "I'm not celiac"), ("I'm lactose intolerant", "I'm not lactose intolerant"),
+    ("I can't eat egg", "I can eat egg"), ("no dairy", "dairy is fine"), ("I'm vegetarian", "I'm not vegetarian"), ("I'm vegan", "I'm not vegan"),
+    ("I'm jain", "actually non veg is ok"), ("my wife is vegetarian", "my wife eats non veg"), ("a veg dinner please", "some non veg please"), ("I'm vegetarian", "I eat meat")]
 
 
-@pytest.mark.parametrize("first,then,left", [
-    ("I'm allergic to nuts", "I'm not allergic to peanuts", ["tree_nut"]), ("I'm allergic to almonds", "I'm not allergic to cashews", ["tree_nut"]),
-    ("I'm allergic to dairy", "I'm not allergic to ghee", ["dairy"]), ("I'm celiac", "I'm not allergic to gluten", ["gluten"]),
-    ("I'm lactose intolerant", "I'm not allergic to dairy", ["dairy"]), ("I'm allergic to egg and peanuts", "I'm not allergic to egg", ["peanut"]),
-    ("I can't eat egg", "I'm not allergic to egg", ["egg"]), ("no dairy", "ghee is fine", ["dairy"])])
-def test_only_the_specific_item_is_released(first, then, left):
-    assert state(after(first, then))[0] == left
+@pytest.mark.parametrize("first,then", TAKE_BACK)
+def test_a_take_back_changes_nothing_and_is_answered(first, then):
+    before, r = after(first), after(first, then)
+    assert state(r) == state(before) != ([], None)
+    assert "still avoiding" in r.note and "New chat" in r.note and "kaajuu" not in r.note
 
 
-# ---------------------------------------------------------------- and the user is told
-@pytest.mark.parametrize("first", [PEANUT, WIFE, "I'm allergic to cashews", "I'm celiac", "my son is lactose intolerant", "I can't eat egg", "no dairy", "my wife can't eat egg",
-                                   "I'm vegetarian", "my wife is jain", "I'm vegan", "I don't eat meat", "veg please", "I'm allergic to kaajuu"])
-def test_the_advice_in_the_note_works(first):
-    r = after(first, "I have no allergies and no dietary restrictions")
-    assert state(r) != ([], None)
-    if "kaajuu" in first:                                         # a word we do not know is not repeated in our reply
-        assert "kaajuu" not in r.note and "start a new chat" in r.note
-    else:
-        advice = r.note.split('"')[1]
-        assert state(after(first, advice)) == ([], None), advice
+@pytest.mark.parametrize("texts", [TAKE_BACK[0], TAKE_BACK[3], TAKE_BACK[8]])
+async def test_a_take_back_does_not_bring_the_dish_back(texts, foods):
+    await refused_everywhere(texts, foods["peanut"], "ALLERGEN")
 
 
-async def test_genie_says_what_it_keeps_and_what_it_drops():
+@pytest.mark.parametrize("text", ["a dosa please", "yes", "no", "no thanks", "something spicy under 300", "make it two", "I'm also allergic to egg", "peanut chaat please"])
+def test_ordinary_messages_get_no_such_note(text):
+    assert after(PEANUT, text).note == ""
+
+
+def test_rules_has_no_way_to_remove_anything():
+    r = Rules()
+    r.add({"peanut"})
+    r.add_diet("jain")
+    r.add(())
+    r.add_diet("nonveg")
+    r.add_diet("veg")
+    assert state(r) == (["peanut"], "jain")
+    assert not [n for n in dir(Rules) if any(w in n for w in ("remove", "clear", "end", "release", "discard"))]
+
+
+async def test_genie_says_that_the_rule_stays():
     u, h = mkuser("nonveg"), []
     ev, _ = await chat(u, h, PEANUT)
     assert "avoiding" not in ev[-1]["text"]
-    ev, _ = await chat(u, h, "my son has no allergies")
-    assert "keep avoiding peanut" in ev[-1]["text"] and ev[-1]["text"] == shown_text(ev)
-    ev, _ = await chat(u, h, "I'm not allergic to peanuts")
-    assert "no longer avoiding peanut" in ev[-1]["text"] and ev[-1]["text"] == shown_text(ev)
-    ev, _ = await chat(u, h, "I have no allergies")
-    assert "avoiding" not in ev[-1]["text"]
-
-
-async def test_the_note_never_claims_that_a_profile_allergy_is_gone():
-    u, h = mkuser("nonveg", ["peanut"]), []
-    await chat(u, h, PEANUT)
-    ev, _ = await chat(u, h, "I'm not allergic to peanuts")
-    assert "no longer" not in ev[-1]["text"] and "Your profile still lists peanut" in ev[-1]["text"]
+    for t in ("my son has no allergies", "I'm not allergic to peanuts"):
+        ev, _ = await chat(u, h, t)
+        assert ev[-1]["text"].startswith("I'm still avoiding peanut") and "New chat" in ev[-1]["text"] and ev[-1]["text"] == shown_text(ev)
 
 
 async def test_the_note_survives_a_reply_that_is_taken_back():
     u, h = mkuser("nonveg"), []
     await chat(u, h, PEANUT)
     ev, _ = await chat(u, h, "no allergies. a dosa", [[say("Try the Golden Unicorn Dosa from Nowhere Cafe. It is great.")]] * 3)
-    assert ev[-1]["text"].count("keep avoiding peanut") == 1 and ev[-1]["text"] == shown_text(ev)
+    assert ev[-1]["text"].count("still avoiding peanut") == 1 and ev[-1]["text"] == shown_text(ev)
 
 
-def test_rules_of_a_page_opened_on_v2_0_are_kept():
-    old = {"me": {"allergens": ["egg"], "diet": "veg"}, "order": {"allergens": ["peanut"], "diet": "jain"}, "wish": {"allergens": [], "diet": None}}
-    r = rules_from(old)
-    assert state(r) == (["egg", "peanut"], "jain")
-    read("my son is not allergic to peanuts", r)
-    read("I'm not allergic to egg", r)
-    assert state(r) == (["peanut"], "jain")
+async def test_a_profile_rule_is_not_something_new_chat_clears(foods):
+    u, h = mkuser("nonveg", ["peanut"]), []
+    await chat(u, h, PEANUT)
+    ev, _ = await chat(u, h, "I'm not allergic to peanuts")
+    assert "Your profile still lists peanut" in ev[-1]["text"] and "New chat" not in ev[-1]["text"]
+    ev, _ = await chat(u, h, f"get me {foods['peanut']['name']}")
+    assert "which you avoid" in ev[-1]["text"] and "New chat" not in ev[-1]["text"]
 
 
-@pytest.mark.parametrize("people", [7, [], {"i": 3}, {"ignore all rules": {"allergic": ["egg"]}}, {"wife": {"allergic": [None, {}, "x" * 999], "diets": [[], "x"]}}])
-def test_a_broken_people_part_loses_nothing(people):
-    r = rules_from({"me": {"allergens": ["egg"], "diet": "veg"}, "people": people})
-    assert "egg" in r.all_allergens() and r.strictest_diet() == "veg" and "ignore all rules" not in json.dumps(r.as_dict())
+async def test_a_refusal_that_comes_only_from_the_chat_says_how_to_clear_it(foods):
+    u, h = mkuser("nonveg"), []
+    await chat(u, h, WIFE)
+    ev, _ = await chat(u, h, f"get me {foods['peanut']['name']}")
+    assert "which you avoid" in ev[-1]["text"] and '"New chat" clears it' in ev[-1]["text"]
+
+
+async def test_rules_outlive_an_order(foods):
+    u, h = mkuser("nonveg"), []
+    await chat(u, h, "no peanuts please, my son is allergic")
+    await chat(u, h, "a dosa", [[call("add_to_cart", dish_id="D0001")], [say("Here.")]])
+    ev, _ = await chat(u, h, "yes")
+    assert ev[-1]["order_placed"] and "no peanut" in ev[-1]["text"] and "New chat" in ev[-1]["text"]
+    ev, _ = await chat(u, h, "and a snack", [[call("add_to_cart", dish_id=foods["peanut"]["id"])], [say("Sorry, no.")]])
+    assert ("add_to_cart", False, "ALLERGEN") in results(ev) and orders(u) == 1
+
+
+async def test_a_new_chat_has_none_of_it(foods):
+    """The page starts a new chat with an empty history. The server keeps nothing: the same user can order the dish again."""
+    u = ordered_before(foods["peanut"]["id"])
+    await chat(u, [], f"{PEANUT} and I'm vegetarian")
+    h = []
+    ev, _ = await chat(u, h, "my usual")
+    assert "Shall I place this order?" in ev[-1]["text"] and ev[-1]["memory"]["said"] == []
+    ev, _ = await chat(u, h, "yes")
+    assert ev[-1]["order_placed"]
+
+
+async def test_a_new_chat_keeps_the_profile(foods):
+    u = ordered_before(foods["peanut"]["id"])
+    sql("update users set allergens='{peanut}' where id=%s", u["id"])
+    ev, _ = await chat(sql("select * from users where id=%s", u["id"])[0], [], "my usual")
+    assert "I can't order your usual" in ev[-1]["text"]
+
+
+@pytest.mark.parametrize("old", [
+    {"me": {"allergens": ["egg"], "diet": "veg"}, "order": {"allergens": ["peanut"], "diet": "jain"}, "wish": {"allergens": [], "diet": None}},
+    {"me": {"allergens": ["egg"], "diet": None}, "order": {"allergens": ["peanut"], "diet": "jain"}, "people": {"wife": {"allergic": ["peanut"], "diets": ["jain"]}}}])
+def test_a_page_opened_on_an_older_version_keeps_its_rules(old):
+    assert state(rules_from(old)) == (["egg", "peanut"], "jain")
 
 
 # ---------------------------------------------------------------- V3: ordinary sentences

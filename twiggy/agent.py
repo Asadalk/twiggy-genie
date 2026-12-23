@@ -251,7 +251,7 @@ def _for_llm(hist: list[dict], said: list[str]) -> list[dict]:
     seen = " ".join(" ".join(m["content"].replace("\u2019", "'").split()) for m in recent if m["role"] == "user")
     earlier = [s for s in said if " ".join(s.split()) not in seen]
     if earlier:
-        recent.insert(0, {"role": "user", "content": "Earlier in this chat I told you (still true unless I changed it later): "
+        recent.insert(0, {"role": "user", "content": "Earlier in this chat I told you (still true): "
                           + " | ".join(earlier)})
     return recent
 
@@ -288,11 +288,10 @@ def _system_message(user: dict, st: TurnState) -> str:
              f"dishes must add up to at most ₹{max(st.limit_rupees - 30, 0)}. The app enforces this; "
              "choose dishes that fit." if st.limit_rupees else "")
     if rules := named(st.rules):
-        limit += (f"\nFOOD RULES from this chat, enforced by the app for the whole order on top of the profile: {rules}. "
+        limit += (f"\nFOOD RULES from this chat, enforced by the app for this whole chat on top of the profile: {rules}. "
                   "Search results already follow them, so never put words like jain, veg or an allergen into dish_query. "
-                  "Somebody else's allergy covers all dishes and ends when the order is placed. The app decides when a rule ends and tells "
-                  "the user itself; never say that one is gone. It ends only when the user takes back that item for that person, "
-                  "e.g. \"I'm not allergic to X\" or \"my wife is not allergic to X\".")
+                  "Somebody else's allergy covers all dishes. Nothing the user says can remove one of these rules in this chat, and you "
+                  "cannot either: never say or imply that one is gone. Only the \"New chat\" button clears them; the app tells the user that.")
     if st.request.refused:
         limit += (f"\nCANNOT BE ORDERED. The app itself tells the user this at the top of your reply: \"{st.request.reason()}\" Do not repeat "
                   "it. Search for the closest alternatives, offer 1-2 of them by name and ask which one they want. Do not add a different dish now.")
@@ -379,7 +378,7 @@ def _other_dish(user: dict, st: TurnState, dish_id) -> str | None:
 def _note_refusal(user: dict, st: TurnState, dish_id) -> None:
     """The server refused a dish that the user meant without naming it now ('add it')."""
     if row := _dish_row(dish_id):
-        st.request.tool_refused(row["name"], food_reason(profile_of(tighten(user, user.get("chat_rules"))), [(service._dish(row), None)]))
+        st.request.tool_refused(row["name"], food_reason(tighten(user, user.get("chat_rules")), [(service._dish(row), None)]))
 
 
 def _gate_place_order(st: TurnState) -> str | None:
@@ -599,8 +598,8 @@ async def _usual(user: dict, st: TurnState, t0: float) -> AsyncIterator[dict]:
 
 
 async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]:
-    """One user turn. Yields UI events (dicts). If this message released a food rule of the chat, or sounded like it but
-    did not, code says so first, whoever writes the rest of the reply."""
+    """One user turn. Yields UI events (dicts). If this message tried to take back a food rule, code says first that the
+    rule stays, whoever writes the rest of the reply."""
     hist = clean_history(history)
     note = chat_rules(hist, (profile_of(user).allergens, user["diet"])).note if hist and hist[-1]["role"] == "user" else ""
     said = False
@@ -622,8 +621,7 @@ async def _turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]:
     question, shown_id = _order_question(hist)
     cancelled = await anyio.to_thread.run_sync(lambda: cancel_pending(user, hist))      # first of all: G5
     rules = chat_rules(hist)
-    profile_allergens = profile_of(user).allergens
-    user = {**user, "chat_rules": {"allergens": sorted(rules.all_allergens()), "diet": rules.strictest_diet()}}      # G6
+    user = {**user, "chat_rules": {"allergens": sorted(rules.allergens), "diet": rules.diet}}      # G6
     st = await anyio.to_thread.run_sync(lambda: _load_state(user, shown_id))
     st.rules = rules
     st.preview_cancelled = cancelled
@@ -650,10 +648,8 @@ async def _turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]:
             return
         elif ok:
             text = render_order(payload)
-            before = named(st.rules)
-            st.rules.end_order()
-            if named(st.rules) != before:
-                text += f" The food rules for this order ({before}) end here; tell me again if they also apply to your next order."
+            if kept := named(st.rules):
+                text += f" What you told me in this chat ({kept}) also applies to your next order here; \"New chat\" clears it."
         elif code == "NEEDS_EXTRA_CONFIRMATION":
             reason = payload["reason"].replace("the user's", "your")
             st.asked_about = st.pending_confirmation_id
@@ -807,11 +803,6 @@ async def _turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]:
         async for ev in _call_and_emit(user, st, "auto_preview", "preview_order", {}, out):
             yield ev
     final_text = st.lead + final_text
-    if kept := sorted(rules.not_allergic & profile_allergens):
-        note = (f"\n\nYour profile still lists {', '.join(k.replace('_', ' ') for k in kept)}, so I keep avoiding it. "
-                "You can change that in your profile.")
-        final_text += note
-        yield {"type": "token", "text": note}
     if st.preview_shown and st.preview_data:
         block = render_preview(st.preview_data)
         final_text = (final_text.strip() + "\n\n" + block).strip()

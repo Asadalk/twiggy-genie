@@ -146,7 +146,7 @@ class Request:
         elif safe:
             why = "every restaurant that sells it is closed or too far away right now."
         elif hits:
-            why = food_reason(profile, hits)
+            why = food_reason(user, hits)
         else:
             clash = sorted(normalize_allergens([" ".join(phrase)]) & profile.allergens & (KNOWN_ALLERGENS | {"fish"}))
             why = f"it contains {_list(clash)}, which you avoid." if clash else f"no restaurant in {user['city']} sells it."
@@ -231,7 +231,14 @@ class Request:
         return bool(self.refused) and not self.names_one_of(sentence, found) and bool(_CANT_RX.search(sentence))
 
 
-def food_reason(profile, hits: list) -> str:
+def food_reason(user: dict, hits: list) -> str:
+    """user = the profile with the chat's rules applied. If only the chat forbids it, say how to clear that: no sentence can."""
+    before = user.get("without_chat")
+    only_chat = before is not None and any(check_dish(profile_of(before), d) is None for d, _ in hits)
+    return _reason(profile_of(user), hits) + (' You told me so in this chat; "New chat" clears it.' if only_chat else "")
+
+
+def _reason(profile, hits: list) -> str:
     allergens = sorted({a for d, _ in hits for a in dish_allergens(d, profile.allergens)})
     if allergens:
         return f"it contains or may contain {_list(allergens)}, which you avoid."

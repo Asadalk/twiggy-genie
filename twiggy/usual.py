@@ -73,7 +73,7 @@ def find_usual(conn, user: dict, text: str = "") -> Usual | None:
             continue
         problem, elsewhere = None, False
         if check_dish(profile_of(user), d):
-            problem = food_reason(profile_of(user), [(d, r)])
+            problem = food_reason(user, [(d, r)])
         elif _delivery_problem(user, r):
             problem = f"{r['name']} is too far from your address."
         elif not r["is_open"]:

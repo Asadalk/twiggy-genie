@@ -103,28 +103,17 @@ def _known(word: str) -> list[str]:
 
 
 def _scan(words: list[str]) -> tuple[set[str], list[list[str]]]:
-    """Returns (allergens, runs of words we do not know)."""
-    phrases, unknown = _phrases(words)
-    return tags_of(phrases), unknown
-
-
-def tags_of(phrases) -> set[str]:
-    """'cashew' -> tree_nut. A word that is not in the vocabulary stands for itself."""
-    return {t for p in phrases for t in VOCABULARY.get(p, (p,))}
-
-
-def _phrases(words: list[str]) -> tuple[set[str], list[list[str]]]:
     """Longest vocabulary phrase first ('peanut butter' is peanut, not dairy).
-    Returns (the phrases as in the vocabulary, runs of words we do not know)."""
+    Returns (allergens, runs of words we do not know)."""
     words = [k for w in words for k in _known(w)]
     hits: set[str] = set()
     unknown: list[list[str]] = [[]]
     i = 0
     while i < len(words):
         for n in range(min(_MAX_WORDS, len(words) - i), 0, -1):
-            phrase = " ".join(words[i:i + n])
-            if phrase in VOCABULARY:
-                hits.add(phrase)
+            tags = VOCABULARY.get(" ".join(words[i:i + n]))
+            if tags:
+                hits |= tags
                 unknown.append([])
                 i += n
                 break
