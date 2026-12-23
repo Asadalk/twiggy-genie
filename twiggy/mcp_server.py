@@ -76,7 +76,7 @@ def build_mcp() -> FastMCP:
 
     @mcp.tool()
     async def search_restaurants(
-        city: Annotated[str | None, Field(description="City; defaults to the user's city")] = None,
+        city: Annotated[str | None, Field(description="OMIT this: the user's own city is used. Restaurants in other cities cannot deliver to them. Only set it if the user asks to browse another city")] = None,
         name: Annotated[str | None, Field(description="restaurant name (or part of it), e.g. 'Spice House'", max_length=60)] = None,
         cuisine: Annotated[str | None, Field(description="e.g. 'Biryani', 'South Indian', 'Chinese'")] = None,
         veg_only: Annotated[bool, Field(description="only vegetarian dishes")] = False,
@@ -133,7 +133,7 @@ def build_mcp() -> FastMCP:
 
     @mcp.tool()
     async def preview_order(
-        max_total_rupees: Annotated[Rupees | None, Field(description="the user's spending limit for THIS order including fees, e.g. 'under 300' -> 300")] = None,
+        max_total_rupees: Annotated[Rupees | None, Field(description="the user's spending limit for THIS order including fees, e.g. 'under 300' -> 300. Omit it if the user named no limit")] = None,
     ) -> PreviewResult:
         """Validate the cart and return a preview with a confirmation_id (valid about 5 minutes,
         single use, bound to this exact cart). SHOW it to the user and wait for an explicit yes

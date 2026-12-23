@@ -30,7 +30,7 @@ from twiggy.pricing import (
     is_high_value,
     travel_minutes,
 )
-from twiggy.rules import check_dish, effective_veg_type
+from twiggy.rules import check_dish, dish_allergens, effective_veg_type
 from twiggy.schemas import (
     CartLine,
     CartView,
@@ -176,6 +176,20 @@ def _dish_matches(d: Dish, *, veg_only, query, max_price, min_spice, max_spice, 
     return not (max_spice is not None and d.spice_level > max_spice)
 
 
+def _hidden_note(profile, dishes: list[Dish], query: str | None) -> str | None:
+    """Every dish of this name breaks the user's food rules: say so, or a client reports 'not found' and keeps searching."""
+    named = [d for d in dishes if query and all(_tok_in(w, d.name.lower()) for w in query.lower().split())]
+    if not named or any(check_dish(profile, d) is None for d in named):
+        return None
+    allergens = sorted({a for d in named for a in dish_allergens(d, profile.allergens)})
+    why = (f"it contains or may contain {', '.join(a.replace('_', ' ') for a in allergens)}, which this user must avoid" if allergens
+           else "it has an allergen label and we do not recognise one of the user's allergies"
+           if any(check_dish(profile, d).code == "ALLERGEN" for d in named)
+           else f"it does not fit the user's diet ({profile.diet})")
+    return (f"'{query}' cannot be ordered by this user: {why}. Tell them so. Searching again, also in another city, will not help; "
+            "offer something else.")
+
+
 # ---------------------------------------------------------------- catalogue
 def search_restaurants(conn, user, *, city=None, name=None, cuisine=None, veg_only=False, dish_query=None,
                        max_price_rupees=None, min_rating=None, max_eta_minutes=None,
@@ -183,7 +197,10 @@ def search_restaurants(conn, user, *, city=None, name=None, cuisine=None, veg_on
                        limit=5) -> SearchResult:
     profile = profile_of(user)
     limit = max(1, min(int(limit), 10))
-    city = canonical_city(conn, city or user["city"])
+    try:
+        city = canonical_city(conn, city or user["city"])
+    except ToolError as e:
+        raise ToolError(e.code, f"{e.message} The user's city is {user['city']}: search again without `city`.") from None
     loc = _user_loc(user)
     rows = conn.execute("SELECT * FROM restaurants WHERE city=%s", (city,)).fetchall()
     notes: list[str] = []
@@ -192,7 +209,8 @@ def search_restaurants(conn, user, *, city=None, name=None, cuisine=None, veg_on
             notes.append(f"'{dish_query}' is not a dish name, so it was ignored: these are the dishes that match the other filters.")
         dish_query = words
     if rows[0]["city"].lower() != user["city"].lower():
-        notes.append(f"Searching {rows[0]['city']}, not the user's city ({user['city']}).")
+        notes.append(f"Searching {rows[0]['city']}, not the user's city. The user's city is {user['city']}: to find food they can order, "
+                     "search again without `city`.")
         if any(_delivery_problem(user, r) for r in rows):
             notes.append(f"Browsing only, not deliverable: restaurants more than {MAX_DELIVERY_KM} km from the user's address in "
                          f"{user['city']} cannot deliver to them, and add_to_cart will refuse their dishes.")
@@ -212,6 +230,8 @@ def search_restaurants(conn, user, *, city=None, name=None, cuisine=None, veg_on
     if min_rating is not None:
         rows = [r for r in rows if float(r["rating"]) >= min_rating]
     if not include_closed:
+        if name and rows and not any(r["is_open"] for r in rows):
+            notes.append(f"{', '.join(r['name'] for r in rows[:3])}: closed right now and cannot take orders.")
         rows = [r for r in rows if r["is_open"]]
     dish_rows = conn.execute("SELECT * FROM dishes WHERE restaurant_id = ANY(%s)",
                              ([r["id"] for r in rows],)).fetchall()
@@ -239,7 +259,8 @@ def search_restaurants(conn, user, *, city=None, name=None, cuisine=None, veg_on
     if warning := _allergy_warning(user):
         notes.append(warning)
     if not out:
-        notes.append("No restaurant matched every filter and the user's diet/allergens. "
+        hidden = _hidden_note(profile, [d for ds in by_rest.values() for d in ds], dish_query)
+        notes.append(hidden or "No restaurant matched every filter and the user's diet/allergens. "
                      "Relax one filter (price, ETA, spice, cuisine) and retry.")
         if dish_query:   # actionable fallback: similar dishes (last word of the query, e.g. 'biryani')
             head = dish_query.lower().split()[-1]
@@ -282,7 +303,9 @@ def get_menu(conn, user, *, restaurant_id, veg_only=False, query=None, max_price
         notes.append(warning)
     if len(safe) < len(dishes):
         notes.append(f"{len(dishes) - len(safe)} dishes are hidden because they conflict with the "
-                     "user's diet or allergens; they cannot be ordered.")
+                     "user's diet or allergens; they are not available to this user.")
+    if not shown and (hidden := _hidden_note(profile, dishes, query)):
+        notes.append(hidden)
     return MenuResult(restaurant=_restaurant_out(r, km), dishes=[_dish_out(d, km) for d in shown],
                       hidden_unsafe_count=len(dishes) - len(safe), notes=notes)
 
