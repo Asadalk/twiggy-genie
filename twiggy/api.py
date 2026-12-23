@@ -205,10 +205,9 @@ def my_usual(user: CurrentUser) -> dict:
 
 @router.patch("/me")
 def update_me(patch: ProfilePatch, user: CurrentUser) -> dict:
-    if demo.is_public_email(user["email"]) and ((patch.name is not None and patch.name != user["name"])
-                                                or (patch.address is not None and patch.address.strip() not in ("", user["address_text"]))):
+    if demo.is_public_email(user["email"]) and demo.leaves_text(user, patch.name, patch.address, patch.allergens):
         raise HTTPException(403, {"error": "shared_account", "message": "This demo login is shared by everybody, so its name and address "
-                                  "cannot be changed. Use \"Try demo\" to get an account of your own."})
+                                  "cannot be changed and allergies must be chosen from the list. Use \"Try demo\" to get an account of your own."})
     try:
         with connect() as conn:
             # re-read under a lock, so two edits at the same moment cannot undo each other

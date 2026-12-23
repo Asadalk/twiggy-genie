@@ -127,3 +127,29 @@ def test_query_strings_are_not_logged(http, caplog):
     with caplog.at_level(logging.INFO):
         http.get("/api/me?token=abc123secret")
     assert "abc123secret" not in "".join(m for m in caplog.messages if m.startswith("{"))
+
+
+# ---------------------------------------------------------------- V4: no visitor's text for another visitor
+@pytest.mark.parametrize("words", [["visit evil.example now", "call 98765 43210 to win"], ["peanut", "peanut visit evil"], ["sesame"], ["black pepper red chilli"], ["xyzzy"]])
+def test_shared_account_takes_only_the_listed_allergens(http, words):
+    a, b = login(http), login(http)
+    assert http.patch("/api/me", headers=a, json={"allergens": words}).status_code == 403
+    assert http.get("/api/me", headers=b).json()["allergens"] == ["peanut"]
+    # the same words are fine in an account of one's own
+    assert http.patch("/api/me", headers=hdr(http.post("/api/demo")), json={"allergens": words}).status_code == 200
+
+
+def test_shared_account_still_takes_every_choice_of_the_page(http):
+    from twiggy.allergens import KNOWN_ALLERGENS
+    h = login(http)
+    assert http.patch("/api/me", headers=h, json={"allergens": sorted(KNOWN_ALLERGENS)}).json()["allergens"] == sorted(KNOWN_ALLERGENS)
+
+
+def test_one_visitors_text_is_nowhere_in_what_another_visitor_gets(http):
+    a, b, mark = login(http), login(http), "zzmarkzz"
+    for body in ({"name": mark}, {"address": f"{mark}, Bengaluru"}, {"allergens": [mark]}, {"city": mark}):
+        assert http.patch("/api/me", headers=a, json=body).status_code >= 400
+    http.post("/api/cart/items", headers=a, json={"dish_id": "D0001"})
+    http.post("/api/orders/preview", headers=a, json={})
+    for path in ("/api/me", "/api/me/usual", "/api/cart", "/api/orders/latest", "/api/restaurants"):
+        assert mark not in http.get(path, headers=b).text

@@ -2,13 +2,15 @@
 
 * "Try demo" gives every visitor their own throwaway account with a few made-up past orders.
 * The public login (its password is in the README on purpose) is ONE account shared by everybody. Each login puts its profile,
-  cart and orders back to the sample data. Its name and address cannot be edited, so nobody can leave text there for the next visitor.
+  cart and orders back to the sample data. Its name and address cannot be edited and its allergies must be from the
+  list on the page, so nobody can leave text for other visitors.
 """
 import hmac
 from datetime import timedelta
 
 from twiggy import auth
 from twiggy.address import default_address
+from twiggy.allergens import KNOWN_ALLERGENS
 from twiggy.pricing import compute_totals
 
 PUBLIC_EMAIL = "demo@example.com"            # example.com is reserved for documentation: nobody can own this address
@@ -18,6 +20,13 @@ PROFILE = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget_
 TOKEN_TTL = timedelta(hours=12)
 # (dish, how many days ago): delivered long ago. "My usual" is therefore the Mysore Masala Dosa.
 PAST_ORDERS = [("D0001", 12), ("D0769", 9), ("D0001", 6), ("D0001", 2)]
+
+
+def leaves_text(user: dict, name: str | None, address: str | None, allergens: list[str] | None) -> bool:
+    """Would this edit put a visitor's own words into the shared account? The city is always one of ours, diet and budget are not text."""
+    return bool((name is not None and name != user["name"])
+                or (address is not None and address.strip() not in ("", user["address_text"]))
+                or set(allergens or ()) - KNOWN_ALLERGENS - {"fish"})
 
 
 def is_public_login(email: str, password: str) -> bool:
