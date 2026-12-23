@@ -7,7 +7,7 @@ const STAGES = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERE
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
-const state = { token: localStorage.getItem("twiggy_token"), me: null, history: [], busy: false, poll: null };
+const state = { token: localStorage.getItem("twiggy_token"), me: null, history: [], busy: false, poll: null, live: null, waiting: [] };
 
 /* ---------- helpers ---------- */
 const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -95,7 +95,7 @@ async function suggestUsual() {
 
 function logout() {
   localStorage.removeItem("twiggy_token"); sessionStorage.removeItem("twiggy_chat"); state.token = null; state.me = null; state.history = [];
-  clearInterval(state.poll); $("#messages").innerHTML = "";
+  stopLive(); $("#messages").innerHTML = "";
   $("#app").classList.add("hidden"); $("#auth").classList.remove("hidden");
 }
 
@@ -201,7 +201,7 @@ async function send(text) {
   } catch (e) {                                      // keep the user's message: a "no" must not vanish because a call failed
     thinking.remove(); bot("Sorry: " + e.message, "err"); saveHistory();
   }
-  finally { state.busy = false; $("#send").disabled = false; $("#input").focus(); await Promise.all([refreshCart(), refreshOrder()]); }
+  finally { state.busy = false; $("#send").disabled = false; $("#input").focus(); sayWaiting(); await Promise.all([refreshCart(), refreshOrder()]); }
 }
 
 /* ---------- side panels ---------- */
@@ -217,21 +217,69 @@ function renderCart(c) {
 }
 async function refreshCart() { try { renderCart(await api("/api/cart")); } catch { /* ignore */ } }
 
+const FINAL = ["DELIVERED", "CANCELLED"];
 async function refreshOrder() {
-  clearInterval(state.poll);
-  const body = $("#order-body");
-  let o; try { o = (await api("/api/orders/latest")).order; } catch { body.className = "empty"; body.textContent = "No orders yet."; return; }
-  const idx = STAGES.indexOf(o.status);
+  let o; try { o = (await api("/api/orders/latest")).order; } catch { stopLive(); $("#order-body").className = "empty"; $("#order-body").textContent = "No orders yet."; return; }
+  renderOrder(o); follow(o);
+}
+function renderOrder(o) {
+  const body = $("#order-body"), idx = STAGES.indexOf(o.status);
   body.className = "";
   body.innerHTML = `<div class="line"><span>${esc(o.restaurant_name)}</span><span class="badge ${esc(o.status)}">${esc(o.status.replaceAll("_", " "))}</span></div>`
     + `<div class="steps">${STAGES.map((s, i) => `<div class="step ${o.status === "CANCELLED" ? "" : i < idx ? "done" : i === idx ? "on" : ""}"></div>`).join("")}</div>`
     + o.lines.map((l) => `<div class="line"><span>${l.quantity} × ${esc(l.name)}</span><span>${inr(l.line_total_paise)}</span></div>`).join("")
     + `<div class="line tot"><span>Total</span><span>${inr(o.total_paise)}</span></div>`
-    + (["DELIVERED", "CANCELLED"].includes(o.status) ? "" : `<div class="line"><span>Arriving in</span><span>~${o.eta_remaining_minutes} min</span></div>`
+    + (FINAL.includes(o.status) ? "" : `<div class="line"><span>Arriving in</span><span>~${o.eta_remaining_minutes} min</span></div>`
       + (o.cancellable ? `<div class="line"><button class="ghost" id="btn-cancel">Cancel order</button></div>` : ""));
-  const cancel = $("#btn-cancel"); if (cancel) cancel.onclick = () => send("cancel my order");
-  if (!["DELIVERED", "CANCELLED"].includes(o.status)) state.poll = setTimeout(refreshOrder, 4000);
+  const cancel = $("#btn-cancel"); if (cancel) cancel.onclick = () => { if (!state.busy) send("cancel my order"); };
 }
+
+/* ---------- live tracking (G3): the server pushes each status change of the latest order ----------
+ * live = { id, seen: last status the user knows, abort }. If the stream cannot be opened or breaks, the panel is refreshed every
+ * 4 s as before and the stream is tried again; the first event is always the current status, so nothing is lost or said twice. */
+function stopLive() { clearTimeout(state.poll); state.live?.abort.abort(); state.live = null; state.waiting = []; }
+function follow(o) {
+  if (state.live?.id === o.order_id) {
+    if (FINAL.includes(o.status)) stopLive();                     // e.g. cancelled in this chat: Genie has just said so
+    return;
+  }
+  stopLive();
+  if (FINAL.includes(o.status)) return;
+  state.live = { id: o.order_id, seen: o.status, abort: new AbortController() };
+  listen(state.live);
+}
+async function listen(live) {
+  const mine = () => state.live === live;
+  try {
+    const r = await fetch(`/api/orders/${live.id}/events`, { headers: { Authorization: "Bearer " + state.token }, signal: live.abort.signal });
+    if (!r.ok) throw new Error("no stream");
+    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
+    for (;;) {
+      const { value, done } = await rd.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 2);
+        if (line.startsWith("data:") && mine()) onStatus(live, JSON.parse(line.slice(5)));
+      }
+    }
+  } catch { /* fall back below */ }
+  if (!mine()) return;
+  state.poll = setTimeout(async () => {
+    if (!mine()) return;
+    try { const o = (await api("/api/orders/" + live.id)).order; if (mine()) renderOrder(o); } catch { /* try again */ }
+    if (mine()) listen(live);
+  }, 4000);
+}
+function onStatus(live, ev) {
+  renderOrder(ev.order);
+  if (ev.order.status !== live.seen) { live.seen = ev.order.status; announce(ev.text); }
+  if (FINAL.includes(ev.order.status)) { state.live = null; }
+}
+/* Shown in the chat but NOT added to state.history: "yes" must keep answering Genie's last question, not a status line.
+ * While a reply is streaming the line waits, so it never lands in the middle of a sentence. */
+function announce(text) { if (state.busy) state.waiting.push(text); else bot(text, "update"); }
+function sayWaiting() { for (const t of state.waiting.splice(0)) bot(t, "update"); }
 
 /* ---------- profile dialog ---------- */
 function initProfile() {

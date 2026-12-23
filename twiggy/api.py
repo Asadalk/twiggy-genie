@@ -1,16 +1,19 @@
 """REST API: accounts, profile, the evaluation token endpoint, and the commerce routes."""
+import asyncio
 import hashlib
 import hmac
 import ipaddress
 import json
+import time
 from datetime import timedelta
 from typing import Annotated, Literal
 
+import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
 
-from twiggy import agent, auth, limits, tools, usual
+from twiggy import agent, auth, lifecycle, limits, tools, usual
 from twiggy.address import address_problem, default_address
 from twiggy.allergens import normalize_allergens
 from twiggy.config import settings
@@ -30,6 +33,9 @@ Address = Annotated[str, StringConstraints(max_length=200, pattern=PLAIN)]
 # generous on purpose: automated judges may create many users quickly from one address
 EVAL_PER_IP_PER_HOUR = 600
 EVAL_GLOBAL_PER_HOUR = 10_000
+# order tracking: how often a stream looks at the order, and how long one may stay open (Vercel stops a function at 300 s)
+STREAM_CHECK_SECONDS = 3.0
+STREAM_SECONDS = 240.0
 
 
 class EvalTokenIn(BaseModel):
@@ -296,6 +302,33 @@ def place(body: PlaceIn, user: CurrentUser) -> OrderOut:
 def order(order_id: Id, user: CurrentUser) -> TrackResult:
     """One order of this user; 'latest' for the newest."""
     return _tool(user, "track_order", {} if order_id == "latest" else {"order_id": order_id}, audit=False)
+
+
+@router.get("/orders/{order_id}/events")
+async def order_events(order_id: Id, user: CurrentUser) -> StreamingResponse:
+    """G3: server-sent events, one per status change (the current status first). Ends when the order is final, or after
+    STREAM_SECONDS so that no function runs forever; the page then connects again."""
+    def look() -> TrackResult:
+        return _tool(user, "track_order", {} if order_id == "latest" else {"order_id": order_id}, audit=False)
+    first = (await anyio.to_thread.run_sync(look)).order              # an unknown or foreign order is a normal 404, not a stream
+
+    async def events():
+        o, last, end = first, None, time.monotonic() + STREAM_SECONDS
+        while True:
+            if o.status != last:
+                last = o.status
+                text = lifecycle.status_text(o.status, o.restaurant_name, o.eta_remaining_minutes)
+                yield f"data: {json.dumps({'type': 'status', 'text': text, 'order': o.model_dump(mode='json')}, ensure_ascii=False)}\n\n"
+            else:
+                yield ": still here\n\n"                             # a write is how a closed page is noticed
+            if o.status in lifecycle.FINAL or time.monotonic() > end:
+                return
+            await asyncio.sleep(STREAM_CHECK_SECONDS)
+            try:
+                o = (await anyio.to_thread.run_sync(lambda: _tool(user, "track_order", {"order_id": first.order_id}, audit=False))).order
+            except HTTPException:                                     # database trouble: end the stream, the page reconnects
+                return
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @router.post("/orders/{order_id}/cancel")

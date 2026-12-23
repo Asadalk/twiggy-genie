@@ -9,6 +9,7 @@ from datetime import datetime
 
 STAGES = ("PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED")
 CANCELLABLE = {"PLACED", "ACCEPTED", "PREPARING"}
+FINAL = {"DELIVERED", "CANCELLED"}
 
 
 def derive_status(placed_at: datetime, now: datetime, eta_minutes: int, prep_minutes: int,
@@ -27,6 +28,16 @@ def derive_status(placed_at: datetime, now: datetime, eta_minutes: int, prep_min
     if t < 1.0:
         return "OUT_FOR_DELIVERY"
     return "DELIVERED"
+
+
+def status_text(status: str, restaurant: str, minutes_left: int) -> str:
+    """The line shown in the chat when an order reaches this status. Written by code: no AI call."""
+    return {"PLACED": f"{restaurant} has received your order.",
+            "ACCEPTED": f"{restaurant} accepted your order.",
+            "PREPARING": f"{restaurant} is preparing your food. About {minutes_left} min to go.",
+            "OUT_FOR_DELIVERY": f"Your food from {restaurant} is on its way. About {minutes_left} min to go.",
+            "DELIVERED": f"Your order from {restaurant} has been delivered. Enjoy!",
+            "CANCELLED": f"Your order from {restaurant} was cancelled."}[status]
 
 
 def can_cancel(status: str) -> bool:
