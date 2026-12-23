@@ -146,6 +146,7 @@ question that helps to find food. The question is arguably fine; we did not loos
 | 23 | + a refused dish is explained by code and never swapped (v1.0.2) | 40/40. Reading the answers showed a second, needless "I can't order fried rice" in #40; fixed after the run, with a test. #5 (10 paneer biryanis, which nobody in Pune sells) reached the ₹2,000 second confirmation only in runs where Genie swapped in another dish. It does not swap any more, so that step is covered by the tests and live checks, not by the eval. Three more fixes to the wording of a refusal came after this run, found by reading live replies |
 | 24 | + V2: my usual, live tracking, clearer search notes (v2.0) | 40/40, 0 violations. New users have no past orders, so the eval does not exercise "my usual"; tests and live checks do |
 | 25 | + review 3: food rules from the chat are only released by a clear statement (v2.0.1) | 40/40, 0 violations |
+| 26 | + food rules from the chat can only be added; "New chat" clears them (v2.0.2) | 40/40, 0 violations |
 
 One more full run on the v1.0.1 code came right before run 22. A wrong `--out` path lost its result file; its log showed one failed
 intent (#1, gave up searching). The runner now refuses such a path before it calls the AI.
@@ -177,6 +178,11 @@ intent (#1, gave up searching). The runner now refuses such a path before it cal
 | V2 another person | "My wife is allergic to peanuts. My son has no allergies" deleted the wife's rule, because all other people shared one | Each rule belongs to a person. If it is unclear who, nothing can release it during that chat or order |
 | V3 plain sentences | "allergic to: peanuts", "I'm celiac", "must not contain peanuts", "vegetarian please" were not read | These and close variations are read. Word matching still cannot catch every sentence |
 | V4 shared demo account | Text typed as an "allergy" was shown to the next visitor | That account takes only the allergens on the page |
+
+**Re-check of v2.0.1 (fixed 2026-12-23 in v2.0.2).** The reviewer found two more sentences that deleted a rule, and the peanut dish was ordered:
+"no peanuts please, my son is allergic" + "peanuts are fine for me", and "actually I'm not allergic to peanuts, it's my wife". The lesson: a
+better pattern would only have moved the hole. The code that removes rules is gone; within a chat they can only be added, and "New chat"
+clears them. While checking that button, one more bug turned up: a reply still on its way was written into the new chat, with the old rules.
 
 The eval missed them: its users have a profile and never talk about allergies in the chat. V5 to V7 are in the README's known limitations.
 

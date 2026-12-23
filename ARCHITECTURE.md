@@ -75,11 +75,11 @@ system/tool messages). G6 names (`grounding.py`): each sentence is held back unt
 tool result or earlier in the conversation; otherwise the draft is sent back (at most twice) and then code answers with
 real dishes. G7 at most 5 searches per message (3 if nothing is found), then a plain "I couldn't find it".
 
-Chat rules (`restrictions.py`): allergies and diet from the user's messages are read by code in three scopes: `me` (this chat), `order` (somebody
-else, until the order is placed) and `wish` ("without dairy"). `chat_turn` puts them on the user object, and `tools.execute` merges them
-into the profile it has just read (`tighten`, which can only make it stricter). No tool argument carries them, so MCP clients see no change.
-Each rule also belongs to a person ("i", "wife", or "someone" when unclear). Adding needs a pattern anywhere in a sentence; releasing needs a
-whole clause that takes back the same item for the same person, with no doubt or question around it. Otherwise it stays, and code says so.
+Chat rules (`restrictions.py`): allergies and diet from the user's messages are read by code. Within a chat they can only be added: there is no
+code that removes one, whoever it is for and whatever is said or ordered later. `chat_turn` puts them on the user object, and `tools.execute`
+merges them into the profile it has just read (`tighten`, which can only make it stricter). No tool argument carries them, so MCP clients see
+no change. A message that sounds like a take-back gets a fixed answer: still avoided, "New chat" clears it. The rules live only in the page's
+chat history (`memory` on Genie's last reply), so an empty history is a clean start; a reply still on its way is dropped with the old chat.
 
 Refused dishes (`refusals.py`): when the message names a dish the user cannot have (allergy, diet, closed, above their limit, not sold in their
 city), code writes the reason and answers every `add_to_cart` for a different dish with `ASK_FIRST`. It is allowed again when the user agrees to a
