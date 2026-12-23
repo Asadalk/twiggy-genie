@@ -1,6 +1,7 @@
 """Smoke test any deployed Twiggy: token -> MCP tools -> order -> cancel.
 Usage: uv run python scripts/live_smoke.py https://your-app.vercel.app"""
 import asyncio
+import os
 import sys
 import time
 
@@ -9,13 +10,17 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 
+# only for a protected Vercel build; never printed
+BYPASS = {"x-vercel-protection-bypass": k} if (k := os.environ.get("VERCEL_AUTOMATION_BYPASS_SECRET")) else {}
+
+
 async def main(base: str) -> int:
     t0 = time.time()
-    async with httpx.AsyncClient(timeout=30) as http:
+    async with httpx.AsyncClient(timeout=30, headers=BYPASS) as http:
         r = await http.post(f"{base}/api/eval/token", json={
             "diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500})
     r.raise_for_status()
-    hdr = {"Authorization": f"Bearer {r.json()['token']}"}
+    hdr = {**BYPASS, "Authorization": f"Bearer {r.json()['token']}"}
     print(f"token ok ({time.time() - t0:.1f}s)")
     async with streamablehttp_client(f"{base}/mcp", headers=hdr) as (rd, wr, _), ClientSession(rd, wr) as s:
         await s.initialize()
