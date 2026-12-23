@@ -18,6 +18,7 @@ What CODE decides (the LLM cannot override these):
   G6  Allergies and diet that the user states in the chat are read by code (twiggy.restrictions) and handed to the
       service layer with every tool call, on top of the profile. They can only make it stricter.
   G7  The AI may repeat a tool's price, but totals and "fits your limit" are calculated by code (twiggy.sums).
+  G9  "My usual" is looked up in the user's own past orders by code (twiggy.usual), never guessed by the AI.
   G8  The user named a dish they cannot have: code says why, and a different one is only added after they agree (twiggy.refusals).
 Server-side guardrails (allergen/diet/closed/budget) apply underneath regardless of any of this.
 """
@@ -45,6 +46,7 @@ from twiggy.restrictions import Rules, chat_rules, named, tighten
 from twiggy.rules import check_dish
 from twiggy.spending import extract_limit_rupees, said_by_user
 from twiggy.sums import NO_SUM, Money, amounts
+from twiggy.usual import Usual, asks_usual, find_usual, is_plain, only_asks_what
 
 MAX_STEPS = 9
 MAX_SEARCHES = 5              # per user message; then Genie must use what it found or say there is no such dish
@@ -182,6 +184,7 @@ class TurnState:
     searches_refused: int = 0
     request: Request = field(default_factory=Request)        # the dishes this message names, and why one cannot be had (G8)
     reasons_shown: set[str] = field(default_factory=set)
+    usual: Usual | None = None                               # the user said "my usual", and this is it (G9)
     lead: str = ""                                           # the reasons, as shown above the reply
 
     def new_reasons(self) -> str:
@@ -297,6 +300,9 @@ def _system_message(user: dict, st: TurnState) -> str:
     elif st.request.offered is not None:
         limit += ("\nThe user could not have the dish they named, and you offered an alternative. Add it only if this message agrees to it "
                   "or asks for a dish.")
+    if st.usual:
+        limit += (f"\nTHE USER'S USUAL, from their past orders: {st.usual.label} (dish_id {st.usual.dish_id}). That is what \"my usual\" "
+                  "means. Add exactly this dish with the changes they asked for (quantity, limit), then preview. Do not search for it.")
     return (SYSTEM_PROMPT + limit + f"\nUSER PROFILE (from the server): diet={user['diet']}, "
             f"allergens={sorted(profile_of(user).allergens) or 'none'}, city={user['city']}, budget={budget}."
             f"\nCURRENT CART: {cart_txt}\n{pend}")
@@ -551,6 +557,46 @@ async def _show_again(user: dict, st: TurnState, t0: float) -> AsyncIterator[dic
     yield _done_event(st, text, t0)
 
 
+async def _usual(user: dict, st: TurnState, t0: float) -> AsyncIterator[dict]:
+    """"My usual". Code answers it completely, unless the message also asks for a change ("but make it two") or the cart is
+    not empty: then only st.usual is set and the AI goes on from there."""
+    def look() -> Usual | None:
+        with connect() as c:
+            return find_usual(c, tighten(user, user["chat_rules"]), st.user_text)
+    u = await anyio.to_thread.run_sync(look)
+    if u is None:
+        text = "I don't see that in your past orders, so I don't know your usual yet. What would you like to eat?"
+    elif u.problem:
+        # like any refused dish (G8): the reason first, and nothing else goes into the cart until the user answers
+        st.request.refused[tuple(words(base_name(u.dish)))] = u.problem
+        text = (f"I can't order your usual, {u.label}: {u.problem} "
+                + ("Would you like it from another restaurant, or something different?" if u.same_elsewhere else "Which dish would you like instead?"))
+    elif only_asks_what(st.user_text):
+        times = "once" if u.times == 1 else f"{u.times} times"
+        text = f"Your usual is **{u.label}** ({_inr(u.price_paise)}). You ordered it {times}. Shall I put it in your cart?"
+        st.request.offered = text                                         # a plain "yes" next means exactly this dish
+    elif is_plain(st.user_text) and st.cart_summary["empty"]:
+        out: list = []
+        async for ev in _call_and_emit(user, st, "usual_add", "add_to_cart", {"dish_id": u.dish_id}, out):
+            yield ev
+        if out[0][0]:
+            async for ev in _call_and_emit(user, st, "usual_preview", "preview_order", {}, out):
+                yield ev
+        ok, payload, _ = out[-1]
+        if ok:
+            intro, block = f"Your usual: {u.label}.", render_preview(payload)
+            yield {"type": "token", "text": intro}
+            yield {"type": "token", "text": "\n\n" + block, "block": True}
+            yield _done_event(st, f"{intro}\n\n{block}", t0)
+            return
+        text = f"I couldn't order your usual, {u.label}: {re.sub(r'^\[[A-Z_]+\] ', '', payload['message'])}"
+    else:
+        st.usual = u
+        return
+    yield {"type": "token", "text": text}
+    yield _done_event(st, text, t0)
+
+
 async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]:
     """One user turn. Yields UI events (dicts)."""
     t0 = time.perf_counter()
@@ -619,6 +665,13 @@ async def chat_turn(user: dict, history: list[dict], llm) -> AsyncIterator[dict]
         yield {"type": "token", "text": text}
         yield _done_event(st, text, t0)
         return
+
+    if asks_usual(hist[-1]["content"]):                                           # G9
+        async for ev in _usual(user, st, t0):
+            yield ev
+        if not st.usual:                                # code has answered; otherwise the AI applies the user's changes to it
+            return
+        st.evidence.add_text(st.usual.label)
 
     await anyio.to_thread.run_sync(lambda: st.request.read(tighten(user, user["chat_rules"]), st.limit_rupees))
     st.evidence.add_payload(st.cart_summary)

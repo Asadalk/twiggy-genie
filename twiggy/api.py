@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
 
-from twiggy import agent, auth, limits, tools
+from twiggy import agent, auth, limits, tools, usual
 from twiggy.address import address_problem, default_address
 from twiggy.allergens import normalize_allergens
 from twiggy.config import settings
@@ -164,6 +164,14 @@ def login(body: LoginIn, request: Request) -> dict:
 @router.get("/me")
 def me(user: CurrentUser) -> dict:
     return _public(user)
+
+
+@router.get("/me/usual")
+def my_usual(user: CurrentUser) -> dict:
+    """The one suggestion shown when a chat opens. null when there are no past orders or it cannot be ordered right now."""
+    with connect() as conn:
+        u = usual.find_usual(conn, user)
+    return {"usual": None if u is None or u.problem else {"dish": u.dish, "restaurant": u.restaurant, "price_paise": u.price_paise, "times": u.times}}
 
 
 @router.patch("/me")

@@ -77,8 +77,20 @@ async function enter() {
   renderProfileLine();
   if (!$("#messages").children.length) restoreHistory();
   if (!$("#messages").children.length) bot("Hi, I'm Genie. Tell me what you feel like eating. I already know your diet and allergies, so I'll only suggest food that's safe for you.");
-  await Promise.all([refreshCart(), refreshOrder()]);
+  await Promise.all([refreshCart(), refreshOrder(), suggestUsual()]);
   $("#input").focus();
+}
+
+/* One suggestion from the user's own past orders, only when a chat opens. The server sends nothing if it cannot be ordered now. */
+async function suggestUsual() {
+  $("#btn-usual")?.remove();
+  if (state.history.length) return;
+  let u; try { u = (await api("/api/me/usual")).usual; } catch { return; }
+  if (!u || state.history.length || $("#btn-usual")) return;
+  const b = document.createElement("button"); b.id = "btn-usual";
+  b.textContent = `my usual: ${u.dish} from ${u.restaurant} (${inr(u.price_paise)})`;
+  b.onclick = () => send("my usual");
+  $("#suggest").prepend(b);
 }
 
 function logout() {
@@ -244,5 +256,5 @@ initAuth(); initProfile();
 $("#composer").addEventListener("submit", (e) => { e.preventDefault(); send($("#input").value); });
 $$("#suggest button").forEach((b) => b.addEventListener("click", () => send(b.textContent)));
 $("#btn-logout").onclick = logout;
-$("#btn-new").onclick = () => { state.history = []; saveHistory(); $("#messages").innerHTML = ""; $("#suggest").classList.remove("hidden"); bot("New chat. What would you like to eat?"); };
+$("#btn-new").onclick = () => { state.history = []; saveHistory(); $("#messages").innerHTML = ""; $("#suggest").classList.remove("hidden"); bot("New chat. What would you like to eat?"); suggestUsual(); };
 if (state.token) enter().catch(logout);
