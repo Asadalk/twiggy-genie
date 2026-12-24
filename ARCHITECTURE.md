@@ -81,6 +81,12 @@ merges them into the profile it has just read (`tighten`, which can only make it
 no change. A message that sounds like a take-back gets a fixed answer: still avoided, "New chat" clears it. The rules live only in the page's
 chat history (`memory` on Genie's last reply), so an empty history is a clean start; a reply still on its way is dropped with the old chat.
 
+Hinglish (`hinglish.py`): Hindi puts the food before the "nahi", so the English patterns cannot read it. A sentence becomes a list of words;
+from "nahi khata", "se allergy" or "mat dalna" the reader walks back and collects the foods in front of it. If no pattern fits but an
+allergen stands next to a "no" or sickness word and the sentence asks for nothing, it is blocked. The result goes into the same add-only
+rules. Yes and no are fixed lists of whole messages: "acha", "hmm" and "haan mat karo" are not a yes. "do" is both "two" and "give"; code
+passes its reading to the AI as a hint, and the preview shows the quantity before anything is ordered.
+
 Refused dishes (`refusals.py`): when the message names a dish the user cannot have (allergy, diet, closed, above their limit, not sold in their
 city), code writes the reason and answers every `add_to_cart` for a different dish with `ASK_FIRST`. It is allowed again when the user agrees to a
 dish Genie named, names one, or makes a new open request ("something spicy"). "why?" or "no" is not agreement: the reply's `memory.offer` keeps

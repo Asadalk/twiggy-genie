@@ -10,12 +10,14 @@ Live: https://twiggy-genie-bay-theta.vercel.app
 | M2 Commerce API (REST and MCP over one service layer: search, menu, cart, preview, orders; ETA, lifecycle PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, closed restaurants) | ✅ live |
 | M3 MCP server (`/mcp`, bearer auth, 8 typed tools, confirmation flow) | 🟡 live; verified with the official Python MCP client (`scripts/live_smoke.py`) and by hand with MCP Inspector v2.20; Claude Desktop not checked yet |
 | M4 Genie agent + web UI (streaming, visible tool calls, live cart panel, preview + yes) | ✅ live; names only dishes and restaurants a tool returned (checked in code, word-list based) |
-| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 1,249 tests in total |
+| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 1,521 tests in total |
 | M6 Evals (all 40 sample intents, 5 metrics) | ✅ reproducible script; 38 to 40 of 40 with a strict judge, see below |
 | G1 streaming + tool trace | ✅ live |
 | G2 preference memory | ✅ "my usual" is looked up in your own past orders by code; one suggestion when a chat opens; never changes other requests |
 | G3 live order tracking | ✅ each status change is pushed into the chat (SSE); the 4 s refresh is only the fallback |
-| Bonus (voice, Hinglish, group orders, weather) | ⬜ not started |
+| Bonus: Hinglish | ✅ order, allergies, diet, budget and yes/no in Hindi with English letters; rules and yes/no are read by code (`hinglish.py`) |
+| Bonus: voice, time/weather suggestions | ⬜ not started |
+| Bonus: group orders | ⬜ left out |
 
 ## Test logins
 - **Try demo** (button on the first page): your own throwaway account with made-up data (vegetarian, peanut allergy, Bengaluru, ₹500 budget, four
@@ -100,6 +102,13 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
   fine for me" or a finished order change nothing: Genie says it is still avoiding it. The **New chat** button clears everything said in the
   chat; the profile stays. The price: after "a veg dinner please" you need a new chat to order chicken. Reviews showed four times that
   reading a take-back from a sentence can go wrong, and a wrong guess there serves somebody an allergen.
+- **Hinglish is read in English letters only.** For a message with Hindi or other Indian letters Genie asks to write it again and uses nothing
+  of it. Spelling varies a lot, so an unusual spelling of an allergy can be missed; the profile is the safe place here too. When a sentence
+  is unclear ("pata nahi", an allergen next to "nahi" or a sickness word), the food is blocked, sometimes more than you meant.
+- **"Pyaaz lehsun nahi" / "no onion, no garlic" means Jain dishes only**, because the menus have no label for onion or garlic. "No onion"
+  alone is not enforced.
+- **In Hinglish chats the AI answers in Hinglish, but texts written by code stay English**: the preview, the yes/no question, refusals and
+  the "still avoiding" note.
 - **If you name a dish you cannot have, code says why and blocks any other dish until you agree.** The dish is found by a word list, so an
   unusual name can be missed; then only the prompt asks Genie to do the same. The preview and your yes always apply.
 - **Totals are calculated by code, but a sum written in words** ("three hundred two") is not checked.
