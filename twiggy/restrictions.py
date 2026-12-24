@@ -11,6 +11,7 @@ This is a set of patterns, not understanding; the LLM also sees the sentences (m
 import re
 from dataclasses import dataclass, field
 
+from twiggy import hinglish
 from twiggy.allergens import (
     _FILLER,
     KNOWN_ALLERGENS,
@@ -95,6 +96,9 @@ _WITHOUT_RX = re.compile(r"\b(?:no|without|skip|hold|leave out|minus|free (?:of|
 _X_FREE_RX = re.compile(r"(?P<x>(?:[a-z]+ ){1,2})free\b(?! (?:of|from|delivery))")
 _SICK_RX = re.compile(rf"(?P<x>(?:[a-z']+ ){{1,4}})(?:make|makes|made|making|give|gives|gave) (?:me|us|(?:(?:my|our|the) )?(?:{_OTHERS}))"
                       r"(?: (?:feel|very|really|so|a|an|severely|violently))* (?:sick|ill|unwell|vomit|throw up|itch|itchy|swell|swell up|hives|rash|rashes|nauseous|breathless)\b")
+_EGGLESS_RX = re.compile(r"\begg ?less\b")
+# our menus have no label for onion or garlic; Jain-friendly dishes have neither
+_NO_ONION_GARLIC_RX = re.compile(r"\b(?:no|without|avoid|(?:don't|dont|do not|never|can't) (?:eat|have|want)) (?:any )?(?:onions?|garlic)(?:[ ,&]+(?:and|or|no|without))*[ ,]+(?:onions?|garlic)\b")
 _CELIAC_RX = re.compile(r"(?<!not )(?<!not a )(?<!n't have )(?<!not have )(?<!no longer )(?<!no )\bceliacs?\b")
 _FRIEND_TO_RX = re.compile(rf"\b(?:{_OTHERS}) (?:is |are )?to (?=(?P<x>.+))")
 _FINE_RX = re.compile(r"\b(?P<x>[a-z]+(?: [a-z]+)?) (?:is|are) (?:ok|okay|fine|allowed|alright)\b")
@@ -108,7 +112,7 @@ _NOT_FOOD = frozenset(["cat", "cats", "dog", "dogs", "dust", "pet", "pets", "ani
 # not misspelt allergens, though some look like one ('chinese' / 'cheese')
 _MENU_WORDS = frozenset(["chinese", "indian", "south", "north", "biryani", "dosa", "idli", "thali", "tikka", "masala", "curry", "noodles", "roll", "salad", "bowl", "chaat", "vada", "sambar", "manchurian", "fried", "rice", "food", "spicy", "veg"])
 # "no paneer" is a wish about paneer, "no dairy" is a rule: only these words count after no/without
-_RULE_WORDS = frozenset(["peanut", "groundnut", "ground", "nut", "tree", "treenut", "mixed", "dry", "fruit", "dairy", "milk", "lactose", "gluten", "wheat", "soy", "soya", "egg", "shellfish", "seafood", "fish", "prawn", "shrimp", "crab", "meat"])
+_RULE_WORDS = frozenset(["anda", "ande", "doodh", "kaju", "badam", "akhrot", "pista", "moongfali", "mungfali", "jhinga", "machli", "peanut", "groundnut", "ground", "nut", "tree", "treenut", "mixed", "dry", "fruit", "dairy", "milk", "lactose", "gluten", "wheat", "soy", "soya", "egg", "shellfish", "seafood", "fish", "prawn", "shrimp", "crab", "meat"])
 
 
 def _items(text: str, allergic: bool, words_ok=None) -> tuple[set[str], bool]:
@@ -203,7 +207,8 @@ def _denied(s: str) -> tuple[set[str], set[str], bool, bool]:
         tags.add("gluten")
     wanted = set().union(*(_scan(_split_words(m["x"]))[0] for m in _WANTS_RX.finditer(s)))
     diet = general or _NOT_DIET_RX.search(s) or _EATS_MEAT_RX.search(s) or any(not m["neg"] for m in _NONVEG_RX.finditer(s))
-    return tags, wanted, everything, bool(diet)
+    hindi = hinglish.taken_back(s)
+    return tags | hindi[0], wanted | hindi[1], everything or hindi[2], bool(diet) or hindi[3]
 
 
 _DIET_NAMES = {"veg": "vegetarian", "jain": "jain", "eggetarian": "eggetarian"}
@@ -238,6 +243,10 @@ def _note(r: Rules, denied: list, profile: tuple[frozenset[str], str]) -> str:
 
 # ---------------------------------------------------------------- adding
 def _read_sentence(s: str, r: Rules, whole: str) -> None:
+    hindi = hinglish.read_rules(s)                             # "main anda nahi khata": the same rules in Hinglish
+    r.add(hindi.allergens)
+    for diet in hindi.diets:
+        r.add_diet(diet)
     taken: list[tuple[int, int]] = []                          # parts that said "not allergic"
     for rx in (_NOT_ALLERGIC_RX, _NO_ALLERGY_RX):
         for m in rx.finditer(s):
@@ -271,7 +280,7 @@ def _read_sentence(s: str, r: Rules, whole: str) -> None:
     if _ALLERGIC_RX.search(s):
         for m in _FRIEND_TO_RX.finditer(s):                    # "I'm allergic to egg and my friend to soy"
             r.add(_items(m["x"], False)[0])
-    for m in _X_ALLERGY_RX.finditer(s):
+    for m in () if hinglish.settles_allergy(s, hindi) else _X_ALLERGY_RX.finditer(s):
         if free(m):
             x = re.split(r"\b(?:but|though|although|while|because|not)\b", m["x"])[-1]      # "not to egg but I am allergic"
             words = [w for w in _split_words(x) if w not in _STOP and w not in _DROP]
@@ -280,6 +289,10 @@ def _read_sentence(s: str, r: Rules, whole: str) -> None:
             if not hits and last and not re.search(rf"^(?:{_OTHERS}|{_ME}|had|got|bad|with|an?|have|has)$", last) and (last in NO_LABEL or suggestion(last)):
                 hits = {last}
             r.add(hits)
+    if _EGGLESS_RX.search(s):
+        r.add(("egg",))
+    if _NO_ONION_GARLIC_RX.search(s):
+        r.add_diet("jain")
     if _CELIAC_RX.search(s):
         r.add(("gluten",))
     for m in _SICK_RX.finditer(s):

@@ -9,18 +9,21 @@ user to say what they want instead (refusals.py). The PROFILE does not depend on
 import re
 
 from twiggy.allergens import normalize_allergens
+from twiggy.hinglish import read_rules, to_english_foods
 from twiggy.restrictions import join_lines, rules_from
 
 MAX_SAID, MAX_LEN = 40, 300
 MAX_LIMIT = 10_000_000
 _STRONG_RX = re.compile(r"\bal+[ae]?r+[gj]|intoleran|sensitiv|coeliac|celiac|anaphyla|epipen|vegetarian|\bvegan|\bveg\b|\bjain|\bhalal|\bfasting"
-                        r"|diabet|pregnan|(?:can'?t|cannot|don'?t|do not|never|won'?t) (?:eat|have|take|tolerate)|\bcontain|\b(?:make|makes|made|get|gets) .*(?:sick|ill)\b", re.IGNORECASE)
-_WITHOUT_RX = re.compile(r"\b(?:no|not|without|avoid|skip|hate|dislike|except|don'?t (?:want|like|add|put))\b|\bfree\b", re.IGNORECASE)
+                        r"|shakahari|\bvrat\b|upvas|parhe[zj]|diabet|pregnan|(?:can'?t|cannot|don'?t|do not|never|won'?t) (?:eat|have|take|tolerate)|\bcontain|\b(?:make|makes|made|get|gets) .*(?:sick|ill)\b", re.IGNORECASE)
+_WITHOUT_RX = re.compile(r"\b(?:no|not|nahi|nahin|nhi|mat|bina|without|avoid|skip|hate|dislike|except|don'?t (?:want|like|add|put))\b|\bfree\b", re.IGNORECASE)
 
 
 def _is_food_rule(sentence: str) -> bool:
-    if _STRONG_RX.search(sentence):
+    hindi = read_rules(sentence)
+    if _STRONG_RX.search(sentence) or hindi.allergens or hindi.diets:
         return True
+    sentence = to_english_foods(sentence)
     if not _WITHOUT_RX.search(sentence):
         return False
     from twiggy.allergens import KNOWN_ALLERGENS, NO_LABEL

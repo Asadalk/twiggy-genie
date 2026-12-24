@@ -13,15 +13,17 @@ from twiggy.refusals import base_name, food_reason, named_dishes
 from twiggy.rules import check_dish
 from twiggy.service import _delivery_problem, _dish
 
-_USUAL_RX = re.compile(r"\b(?:my|the|our) (?:\w+ )?(?:usual|regular)\b(?! (?:price|size|time|one|menu|delivery))|^\W*usual\b|\bwhat i (?:usually|always) (?:have|get|order|eat)\b", re.IGNORECASE)
-_NOT_RX = re.compile(r"\b(?:not|no|don'?t|instead of|except|other than|different from|tired of|bored of)\b.*\b(?:usual|usually|always)\b", re.IGNORECASE)
-_WHAT_RX = re.compile(r"^\W*(?:what|which|do you (?:know|remember))\b", re.IGNORECASE)
+_USUAL_RX = re.compile(r"\b(?:my|the|our|mera|meri|mere|hamara|humara) (?:\w+ )?(?:usual|regular)\b(?! (?:price|size|time|one|menu|delivery))|^\W*usual\b|\bjo (?:main |hum )?(?:hamesha|roz|usually) (?:khat[aie]|let[aie]|manga?t[aie]|order kart[aie])\b|\bwhat i (?:usually|always) (?:have|get|order|eat)\b", re.IGNORECASE)
+_NOT_RX = re.compile(r"\b(?:not|no|don'?t|instead of|except|other than|different from|tired of|bored of)\b.*\b(?:usual|usually|always)\b|\b(?:usual|regular|hamesha)\b.*\b(?:nahi|nahin|nhi|mat|alawa|chhod\w*)\b", re.IGNORECASE)
+_WHAT_RX = re.compile(r"^\W*(?:what|which|do you (?:know|remember))\b|\bkya (?:hai|tha)\b", re.IGNORECASE)
 # with only these words around it, "my usual" is the whole request and code can answer it without the AI
 _PLAIN = frozenset([
     "my", "the", "our", "usual", "regular", "what", "i", "usually", "always", "have", "get", "order", "eat", "please", "want", "ill",
     "id", "like", "would", "will", "can", "could", "you", "give", "me", "just", "a", "hi", "hey", "hello", "genie", "thanks",
     "thank", "again", "now", "today", "for", "one", "lets", "let", "us", "do", "go", "with", "ok", "okay", "yes", "send",
-    "bring", "know", "remember", "is", "s", "whats", "dish", "which"])
+    "bring", "know", "remember", "is", "s", "whats", "dish", "which",
+    "mera", "meri", "mere", "wahi", "wala", "wali", "do", "de", "dedo", "kar", "bhai", "yaar", "chahiye", "mangwa", "bhejo", "phir", "phirse", "se", "mujhe", "jo", "main",
+    "hamesha", "roz", "khata", "khati", "hoon", "hun", "mangata", "mangwata", "leta", "leti"])
 
 
 @dataclass(frozen=True)

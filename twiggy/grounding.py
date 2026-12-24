@@ -10,12 +10,14 @@ import re
 from dataclasses import dataclass, field
 
 from twiggy.db import connect
+from twiggy.hinglish import to_english_foods
 
 # common foods that are NOT on our menus, so naming one is a likely invention
 _OTHER_FOODS = frozenset(["pizza", "burger", "pasta", "sushi", "sandwich", "momo", "dumpling", "ramen", "taco", "burrito", "wrap", "fries", "nugget", "steak", "kebab", "kabab", "shawarma", "falafel", "hummus", "soup", "samosa", "pakora", "pakoda", "kachori", "jalebi", "kheer", "kulfi", "halwa", "barfi", "ladoo", "laddu", "rasgulla", "rabri", "falooda", "cake", "cheesecake", "pastry", "cookie", "donut", "doughnut", "waffle", "pancake", "pudding", "mousse", "tiramisu", "gelato", "sundae", "icecream", "lasagna", "spaghetti", "risotto", "naan", "roti", "kulcha", "chapati", "uttapam", "pongal", "poha", "pulao", "korma", "vindaloo", "tandoori", "haleem", "nihari", "keema", "rajma", "palak", "kofta", "raita", "lassi", "smoothie", "juice", "milkshake", "shake", "coffee", "tea", "vegetable", "tofu", "mushroom", "gobi", "cauliflower", "lamb", "beef", "pork", "duck", "turkey", "salmon", "tuna", "shrimp", "lobster", "squid", "omelette", "bread", "bun", "toast", "wing", "drumstick", "chowmein", "lollipop", "stew"])
 _NOT_FOOD = frozenset(["special", "large", "combo", "regular", "coastal"])         # words in dish names that say nothing alone
 _OTHER_VENUES = frozenset(["restaurant", "cafe", "kitchen", "dhaba", "bistro", "bakery", "palace", "corner", "house", "diner", "grill", "eatery", "bhavan", "bhawan"])
-_FOOD_TALK = frozenset(["dessert", "food", "lunch", "dinner", "breakfast", "snack", "meal", "cuisine", "chinese", "seafood", "dish"])
+_FOOD_TALK = frozenset(["dessert", "food", "lunch", "dinner", "breakfast", "snack", "meal", "cuisine", "chinese", "seafood", "dish",
+                        "khana", "nashta", "meetha", "mithai", "teekha"])
 _SAFE_AFTER_FROM = frozenset(["rs", "inr", "twiggy", "genie", "our", "the", "your", "my", "this", "that"])
 
 
@@ -94,7 +96,7 @@ class Evidence:
 
 
 def mentions_food(text: str) -> bool:
-    return bool(set(words(text)) & (vocabulary().food | _FOOD_TALK))
+    return bool(set(words(to_english_foods(text))) & (vocabulary().food | _FOOD_TALK))
 
 
 def invented_names(sentence: str, ev: Evidence) -> list[str]:

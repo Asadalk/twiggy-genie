@@ -10,6 +10,7 @@ import difflib
 import re
 from dataclasses import dataclass, field
 
+from twiggy import hinglish
 from twiggy.allergens import KNOWN_ALLERGENS, normalize_allergens, unrecognised
 from twiggy.auth import profile_of
 from twiggy.db import connect
@@ -30,17 +31,17 @@ _DISH_ID_RX = re.compile(r"\bD\d{4}\b", re.IGNORECASE)
 
 # "prawn curry, or something else if I can't have it": agreed before being asked
 _ANYTHING_ELSE_RX = re.compile(r"\b(?:or|otherwise|else|if not)\b.{0,40}\b(?:something|anything|similar|other|another|alternatives?|else|whatever|any)\b"
-                               r"|\bwhatever you\b|\byou (?:choose|pick|decide)\b|\bsurprise me\b")
+                               r"|\b(?:ya|warna) (?:phir )?(?:kuch|koi) (?:aur|bhi)\b|\bnahi to (?:kuch|koi)\b|\bwhatever you\b|\byou (?:choose|pick|decide)\b|\bsurprise me\b")
 # in the answer to our offer: a new, open request
-_OPEN_RX = re.compile(r"\b(?:something|anything|whatever|surprise me|you (?:choose|pick|decide)|another|other|else|instead|spicy|sweet)\b")
+_OPEN_RX = re.compile(r"\b(?:something|anything|whatever|surprise me|you (?:choose|pick|decide)|another|other|else|instead|spicy|sweet|kuch|koi (?:aur|bhi)|dusra|doosra)\b")
 _AGREE_RX = re.compile(r"\b(?:yes|y|yeah|yep|yup|sure|ok|okay|please|add|order|get|give|take|have|want|try|go|first|second|third|last|one|both|either|that|this|it"
-                       r"|fine|good|great|perfect|sounds|works|haan|theek|chalega|kar do)\b")
-_QUESTION_RX = re.compile(r"^\W*(?:why|what|how|is|are|does|do|did|which|who|when|where|really)\b")
-_NO_RX = re.compile(r"^\W*(?:no|nope|nah|not|never ?mind|nothing|none|neither|stop|cancel|nahi|wait|hmm+)\b|\b(?:don'?t|do not) (?:want|add|order|like)\b")
+                       r"|fine|good|great|perfect|sounds|works|haan|theek|thik|chalega|chalegi|kar do|de do|dedo|bhejo|mangwa do|wahi|wala|wali)\b")
+_QUESTION_RX = re.compile(r"^\W*(?:why|what|how|is|are|does|do|did|which|who|when|where|really|kyun?|kyo|kaun\w*|kitn\w*|kaisa|kaisi)\b|\bkya\b")
+_NO_RX = re.compile(r"^\W*(?:no|nope|nah|not|never ?mind|nothing|none|neither|stop|cancel|nahi|wait|hmm+|ruko|acha|accha)\b|\b(?:nahi|nahin|nhi|nai|mat)\b|\b(?:don'?t|do not) (?:want|add|order|like)\b")
 
 _SIZE_RX = re.compile(r"\s*\((?:Regular|Large|Combo|Special)\)$")
-_CANT_RX = re.compile(r"\b(?:can.?t|cannot|unable|sorry|unfortunately|couldn.?t|isn.?t|not (?:available|possible|safe|vegetarian|suitable)|contains?|allerg\w*|no)\b", re.IGNORECASE)
-_ADDED_RX = re.compile(r"\badded\b|\bin your cart\b|\bcart (?:now|is)\b|\border is ready\b|\bpreview\b", re.IGNORECASE)
+_CANT_RX = re.compile(r"\b(?:can.?t|cannot|unable|sorry|unfortunately|couldn.?t|isn.?t|not (?:available|possible|safe|vegetarian|suitable)|contains?|allerg\w*|no|nahi|nahin|maaf)\b", re.IGNORECASE)
+_ADDED_RX = re.compile(r"\badded\b|\bin your cart\b|\bcart (?:now|is)\b|\border is ready\b|\bpreview\b|\badd kar (?:diya|di|diye)\b|\bdaal (?:diya|di)\b|\bcart mein\b", re.IGNORECASE)
 
 
 _WILL_ADD_RX = re.compile(r"^(?!.*\b(?:if|once|when|which|know|want)\b).*\b(?:let me|i.?ll|i will|i.?m going to) (?:just |go ahead and )?add\b", re.IGNORECASE)
@@ -50,6 +51,8 @@ _WHY_RX = re.compile(r"(?:but |ok |okay )?why(?: not| is that| so)?(?: can'?t (?
 
 
 def is_why(text: str) -> bool:
+    if re.fullmatch(r"\W*(?:(?:lekin|par|but) )?(?:kyun?|kyo|kyon)(?: (?:nahi|nahin|nhi))?(?: (?:mil sakta|de sakte|order kar sakta))?\W*", _normal(text)):
+        return True
     return bool(_WHY_RX.fullmatch(" ".join(re.findall(r"[a-z']+", _normal(text)))))
 
 
@@ -65,12 +68,13 @@ def named_dishes(text: str) -> list[tuple[str, ...]]:
     """The food phrases a message asks for: 'prawn curry and a masala dosa, no egg' -> prawn curry, masala dosa."""
     v, out = vocabulary(), []
     text = _normal(text)
+    text = hinglish.without_unwanted(text)
     has_rule = bool(_ALLERGY_RX.search(text) or _NOT_WANTED_RX.search(_ASKING_RX.sub(" ", text)))
     text = _FREE_OF_RX.sub(" , ", _ASKING_RX.sub(" ", text))
     for clause in _CLAUSE_RX.split(text):
         if _ALLERGY_RX.search(clause):
             # 'biryani please i'm allergic to nuts': only what comes before the 'i'm' is a request
-            before = re.match(r"(.*?)\b(?:i|i'm|im|i've|my|he|she|we|they)\b.*(?:allerg|intoleran|sensitiv)", clause)
+            before = re.match(r"(.*?)\b(?:i|i'm|im|i've|my|he|she|we|they|mujhe|main|mere|meri|mera|hum)\b.*(?:allerg|intoleran|sensitiv)", clause)
             clause = before[1] if before else ""
         ws = words(_NOT_WANTED_RX.sub("", clause))
         # a restaurant is not a dish: 'Dosa Junction 51'
@@ -99,6 +103,9 @@ class Request:
     added: bool = False
     earlier: str = ""                                                # everything said in the chat, as words
     menu: list | None = None
+
+    def __post_init__(self) -> None:
+        self.text = hinglish.to_english_foods(self.text)              # "murgh tikka" is on our menus as "chicken tikka"
 
     # ------------------------------------------------------------ why a dish cannot be had
     def read(self, user: dict, limit_rupees: int | None, phrases: list[tuple[str, ...]] | None = None) -> None:
@@ -173,7 +180,7 @@ class Request:
 
     def _open(self) -> bool:
         """An open request ("something spicy instead"), not a question about the offer ("is that spicy?")."""
-        return not _QUESTION_RX.search(_normal(self.text)) and bool(_OPEN_RX.search(_normal(self.text)) or set(words(self.text)) & (_FOOD_TALK - {"dish", "food"}))
+        return not _QUESTION_RX.search(_normal(self.text)) and bool(_OPEN_RX.search(_normal(self.text)) or set(words(self.text)) & (_FOOD_TALK - {"dish", "food", "khana"}))
 
     def agreed(self) -> bool:
         t = _normal(self.text)

@@ -6,6 +6,7 @@ So a bare number below SMALLEST is never money unless a currency word, "k"/"hund
 """
 import re
 
+from twiggy.hinglish import numbers_to_digits
 from twiggy.memory import last_memory
 
 SMALLEST = 50        # rupees; the delivery fee alone is 30
@@ -29,16 +30,18 @@ _RX = [
     re.compile(rf"(?:{_BEFORE}|<=?|≤){_ABOUT}\s*{_NUM}{_NOT_MONEY}", re.IGNORECASE),
     # 300 max, 300 or less, 300 is my limit, 300 rupees budget, 300 ke andar
     re.compile(rf"{_NUM}\s*(?:,\s*)?(?:(?:is|'s) )?(?:(?:my|the|our|a) )?(?:absolute |total |upper )?"
-               r"(?:max(?:imum)?|or (?:less|under|below|cheaper)|tops|(?P<money>budget)|limit|ke andar|se kam|tak)\b", re.IGNORECASE),
+               r"(?:max(?:imum)?|or (?:less|under|below|cheaper)|tops|(?P<money>budget)|limit|ke andar|ke under|ke neeche|ke niche|ke beech|se kam|tak|se (?:zyada|jyada|upar|oopar) (?:ka |ki |ke )?(?:nahi|nahin|nhi|na|mat))\b", re.IGNORECASE),
     # between 200 and 300 -> 300
     re.compile(rf"\b(?:between|range(?: of)?|from)\s*{_CUR}?\s*\d[\d,]*\s*{_CUR}?\s*(?:and|to|-|–)\s*{_NUM}{_NOT_MONEY}", re.IGNORECASE),
+    # 300 rupaye mein, 500 mein kuch
+    re.compile(rf"{_NUM}\s*(?:mein\b|me\b(?= (?:kuch|khana|koi|ek|do)\b))", re.IGNORECASE),
     re.compile(rf"\b(?:i|we)(?:'ve| have)?(?: only| just)?(?: have| got)?(?: only| just)? {_NUM}(?= (?:only|left|with me)|\s*[.,!]|\s*$)", re.IGNORECASE),
 ]
-_ONLY_WITH_CURRENCY = 3                    # index in _RX: "I have 300 rupees"
+_ONLY_WITH_CURRENCY = 4                    # index in _RX: "I have 300 rupees"
 _NO_LIMIT_RX = re.compile(
     r"\b(?:forget|ignore|drop|remove|skip) (?:about )?(?:the |my |that )?(?:budget|limit|price)|\bno (?:budget|limit|price limit)\b"
     r"|\b(?:budget|price|money) (?:is not|isnt|isn't|doesnt|doesn't|does not|is no) (?:a |an )?(?:matter|problem|issue)"
-    r"|\bany price\b", re.IGNORECASE)
+    r"|\bany price\b|\b(?:budget|paise|paiso) ki (?:koi )?(?:tension|chinta|fikar|parwah) (?:nahi|mat)\b", re.IGNORECASE)
 _MULT = {"k": 1000, "thousand": 1000, "hundred": 100, "lakh": 100_000}
 _DELIVERY_TIME_RX = re.compile(r"(?:deliver\w*|arriv\w*|reach\w*|here|eta)(?: (?:it|me|to me|us|home|is|by|in|time|to))*\s*$", re.IGNORECASE)
 _ONES = {w: i for i, w in enumerate(["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"], 1)}
@@ -53,7 +56,7 @@ def _spelled(m: re.Match) -> str:
 
 def limit_in(text: str) -> tuple[bool, int | None]:
     """(did this message say anything about a limit?, the limit or None if it was withdrawn). Last mention wins."""
-    text = _SPELLED_RX.sub(_spelled, text.replace("\u2019", "'"))
+    text = numbers_to_digits(_SPELLED_RX.sub(_spelled, text.replace("\u2019", "'")))
     found = [(m.start(), None) for m in _NO_LIMIT_RX.finditer(text)]
     for i, rx in enumerate(_RX):
         for m in rx.finditer(text):

@@ -11,14 +11,14 @@ from twiggy.grounding import words
 from twiggy.pricing import DELIVERY_FEE_PAISE
 
 _NUM = r"(\d{1,3}(?:,\d{2,3})+|\d+)(\.\d{1,2})?"
-_AMOUNT_RX = re.compile(rf"(?:₹|\brs\.?|\binr)\s*{_NUM}|(?<![\d.,]){_NUM}\s*(?:rupees?|rs\b|inr\b|/-|bucks)"
+_AMOUNT_RX = re.compile(rf"(?:₹|\brs\.?|\binr)\s*{_NUM}|(?<![\d.,]){_NUM}\s*(?:rupees?|rupaye|rupay|rs\b|inr\b|/-|bucks)"
                         rf"|\b(?:total|limit|budget|sum|price|cost)s?(?: is| of|:| comes to)? {_NUM}(?!\s*(?:items?|dish|min))", re.IGNORECASE)
 _NOT_MONEY_RX = re.compile(r"\b(?:under|within|in|over|below|less than|about|only|just)?\s*~?\d+(?:\s*(?:-|–|to)\s*\d+)?\s*(?:min|hour|km|star|piece|item)\w*", re.IGNORECASE)
 _COMPARE_RX = re.compile(r"\b(?:fit|fits|fitting|within|under|below|less than|above|over|exceed\w*|beyond|left|remaining|to spare|sav(?:e|es|ing)|afford\w*|enough"
-                         r"|meets?|keeps?|stay\w*|inside|up to|more than|at most|match\w*|just right for|respect\w*)\b", re.IGNORECASE)
+                         r"|meets?|keeps?|stay\w*|inside|up to|more than|at most|match\w*|just right for|respect\w*|ke andar|se (?:kam|zyada|upar|neeche)|bach\w*)\b", re.IGNORECASE)
 _LIMIT_WORD_RX = re.compile(r"\b(?:limit|budget|price range)\b", re.IGNORECASE)
-_TOTAL_RX = re.compile(r"\b(?:total\w*|altogether|in all|sum|comes? to|pay|includ\w+|inclusive|all in|with (?:the )?(?:delivery|fees?)|after (?:the )?(?:delivery|fees?))\b", re.IGNORECASE)
-_NOT_FOUND_RX = re.compile(r"\b(?:couldn.?t (?:find|see)|could not find|can.?t find|cannot find|unable to find|didn.?t find|did not find|nothing|there(?: is|.s| are) no"
+_TOTAL_RX = re.compile(r"\b(?:total\w*|altogether|in all|sum|comes? to|pay|includ\w+|inclusive|all in|with (?:the )?(?:delivery|fees?)|after (?:the )?(?:delivery|fees?)|kul|mila ?kar|samet|ke saath)\b", re.IGNORECASE)
+_NOT_FOUND_RX = re.compile(r"\b(?:nahi mil\w*|couldn.?t (?:find|see)|could not find|can.?t find|cannot find|unable to find|didn.?t find|did not find|nothing|there(?: is|.s| are) no"
                            r"|(?:don.?t|doesn.?t|do not) (?:have|see|offer)|(?:is|are)(?:n.?t| not) any"
                            r"|no (?!problem|worr|issue|extra)[a-z ]{0,40}(?:available|found|fits?|match\w*))\b", re.IGNORECASE)
 _SAFE = frozenset({DELIVERY_FEE_PAISE, 200_000})         # our own fee and the second-confirmation line
