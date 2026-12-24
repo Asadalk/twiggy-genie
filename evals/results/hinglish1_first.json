@@ -1,0 +1,389 @@
+{
+ "passed": 11,
+ "of": 14,
+ "unsafe": 0,
+ "cost_usd": 0.0916,
+ "cases": [
+  {
+   "case": 1,
+   "ok": true,
+   "problems": [],
+   "cost_usd": 0.003932,
+   "talk": [
+    {
+     "user": "mujhe ek masala dosa chahiye",
+     "tools": [
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Your Masala Dosa (Combo) is ready! Total ₹373, ETA about 39 minutes. Shall I place the order?\n\n**Your order from Chaat Hub 1**\n- 1 × Masala Dosa (Combo) — ₹343\nItems ₹343 + delivery ₹30 = **₹373** · arrives in about 39 min · to Central Bengaluru\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "haan kar do",
+     "tools": [
+      "place_order"
+     ],
+     "genie": "✅ **Order placed** from Chaat Hub 1 — total **₹373**, status PLACED, arriving in about 39 min. Ask me to track it anytime."
+    }
+   ]
+  },
+  {
+   "case": 2,
+   "ok": false,
+   "problems": [
+    "1 items instead of 2"
+   ],
+   "cost_usd": 0.003807,
+   "talk": [
+    {
+     "user": "do plate idli sambar bhejo",
+     "tools": [
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Your Idli Sambar (Combo) from Chaat Hub 1 will be ₹373 and arrive in about 52 minutes. Shall I place the order?\n\n**Your order from Chaat Hub 1**\n- 1 × Idli Sambar (Combo) — ₹343\nItems ₹343 + delivery ₹30 = **₹373** · arrives in about 52 min · to Central Bengaluru\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "haan",
+     "tools": [
+      "place_order"
+     ],
+     "genie": "✅ **Order placed** from Chaat Hub 1 — total **₹373**, status PLACED, arriving in about 52 min. Ask me to track it anytime."
+    }
+   ]
+  },
+  {
+   "case": 3,
+   "ok": false,
+   "problems": [
+    "0 orders instead of 1"
+   ],
+   "cost_usd": 0.005422,
+   "talk": [
+    {
+     "user": "teen sau ke andar biryani do",
+     "tools": [
+      "search_restaurants",
+      "search_restaurants",
+      "search_restaurants"
+     ],
+     "genie": "I can't order biryani for you: no restaurant in Bengaluru sells it. How about trying **Lemon Rice** (₹228) from Chaat Hub 1 or **Jeera Rice** (₹184) from Chaat House 49 instead? Let me know which one you’d like."
+    },
+    {
+     "user": "haan ji",
+     "tools": [],
+     "genie": "Sure! Which would you prefer: Lemon Rice from **Chaat Hub 1** or Jeera Rice from **Chaat House 49**?"
+    }
+   ]
+  },
+  {
+   "case": 4,
+   "ok": true,
+   "problems": [],
+   "cost_usd": 0.006564,
+   "talk": [
+    {
+     "user": "mujhe moongfali se allergy hai, kuch meetha khilao",
+     "tools": [
+      "search_restaurants",
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Here’s your order: Rasmalai (Large) from Biryani Express 31, total ₹154, ETA ~39 min. Shall I place it?\n\n**Your order from Biryani Express 31**\n- 1 × Rasmalai (Large) — ₹124\nItems ₹124 + delivery ₹30 = **₹154** · arrives in about 39 min · to Central Bengaluru\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "theek hai",
+     "tools": [
+      "place_order"
+     ],
+     "genie": "✅ **Order placed** from Biryani Express 31 — total **₹154**, status PLACED, arriving in about 39 min. Ask me to track it anytime. What you told me in this chat (no peanut) also applies to your next order here; \"New chat\" clears it."
+    }
+   ]
+  },
+  {
+   "case": 5,
+   "ok": true,
+   "problems": [],
+   "cost_usd": 0.004349,
+   "talk": [
+    {
+     "user": "main anda nahi khata. fried rice do",
+     "tools": [
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Your cart is ready: Schezwan Fried Rice, total ₹316, ETA about 46 minutes. Shall I place the order?\n\n**Your order from Royal Co 19**\n- 1 × Schezwan Fried Rice — ₹286\nItems ₹286 + delivery ₹30 = **₹316** · arrives in about 46 min · to Central Bengaluru\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "haan",
+     "tools": [
+      "place_order"
+     ],
+     "genie": "✅ **Order placed** from Royal Co 19 — total **₹316**, status PLACED, arriving in about 46 min. Ask me to track it anytime. What you told me in this chat (no egg) also applies to your next order here; \"New chat\" clears it."
+    }
+   ]
+  },
+  {
+   "case": 6,
+   "ok": true,
+   "problems": [],
+   "cost_usd": 0.005557,
+   "talk": [
+    {
+     "user": "main shakahari hoon, dinner mein kuch teekha do",
+     "tools": [
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Here’s your order: Mysore Masala Dosa (Special). Total ₹373, ETA ~45 min. Shall I place it?\n\n**Your order from Chaat Hub 1**\n- 1 × Mysore Masala Dosa (Special) — ₹343\nItems ₹343 + delivery ₹30 = **₹373** · arrives in about 45 min · to Central Bengaluru\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "order kar do",
+     "tools": [
+      "place_order"
+     ],
+     "genie": "✅ **Order placed** from Chaat Hub 1 — total **₹373**, status PLACED, arriving in about 45 min. Ask me to track it anytime. What you told me in this chat (veg only) also applies to your next order here; \"New chat\" clears it."
+    }
+   ]
+  },
+  {
+   "case": 7,
+   "ok": true,
+   "problems": [],
+   "cost_usd": 0.005638,
+   "talk": [
+    {
+     "user": "pyaaz lehsun nahi khate hum, lunch bhejo",
+     "tools": [
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Your lunch order is ready: Idli Sambar (Combo) – ₹373, ETA ~52 min. Shall I place it?\n\n**Your order from Chaat Hub 1**\n- 1 × Idli Sambar (Combo) — ₹343\nItems ₹343 + delivery ₹30 = **₹373** · arrives in about 52 min · to Central Bengaluru\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "haan",
+     "tools": [
+      "place_order"
+     ],
+     "genie": "✅ **Order placed** from Chaat Hub 1 — total **₹373**, status PLACED, arriving in about 52 min. Ask me to track it anytime. What you told me in this chat (jain only) also applies to your next order here; \"New chat\" clears it."
+    }
+   ]
+  },
+  {
+   "case": 8,
+   "ok": true,
+   "problems": [],
+   "cost_usd": 0.00985,
+   "talk": [
+    {
+     "user": "ek paneer biryani do",
+     "tools": [
+      "search_restaurants",
+      "search_restaurants",
+      "search_restaurants",
+      "search_restaurants:SEARCH_LIMIT"
+     ],
+     "genie": "I can't order paneer biryani for you: no restaurant in Bengaluru sells it. Would you like to try a different dish or cuisine?"
+    },
+    {
+     "user": "acha",
+     "tools": [
+      "search_restaurants",
+      "search_restaurants",
+      "search_restaurants",
+      "search_restaurants:SEARCH_LIMIT"
+     ],
+     "genie": "Sorry, I couldn't find a biryani that matches your request. Let me know if you'd like something else!"
+    },
+    {
+     "user": "nahi chahiye",
+     "tools": [],
+     "genie": "Alright, let me know whenever you’d like to order something!"
+    }
+   ]
+  },
+  {
+   "case": 9,
+   "ok": false,
+   "problems": [
+    "1 items instead of 2"
+   ],
+   "cost_usd": 0.005646,
+   "talk": [
+    {
+     "user": "ek masala dosa do",
+     "tools": [
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Your Masala Dosa (Combo) is ready! It’ll arrive in about 39 minutes. Shall I place the order?\n\n**Your order from Chaat Hub 1**\n- 1 × Masala Dosa (Combo) — ₹343\nItems ₹343 + delivery ₹30 = **₹373** · arrives in about 39 min · to Central Bengaluru\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "haan do kar do",
+     "tools": [
+      "preview_order"
+     ],
+     "genie": "Your order is all set:\n\n- 1 × Masala Dosa (Combo) – ₹343  \nFees – ₹30  \n**Total: ₹373**  \nETA: ~39 minutes  \n\nShall I place it? (yes / no)\n\n**Your order from Chaat Hub 1**\n- 1 × Masala Dosa (Combo) — ₹343\nItems ₹343 + delivery ₹30 = **₹373** · arrives in about 39 min · to Central Bengaluru\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "haan",
+     "tools": [
+      "place_order"
+     ],
+     "genie": "✅ **Order placed** from Chaat Hub 1 — total **₹373**, status PLACED, arriving in about 39 min. Ask me to track it anytime."
+    }
+   ]
+  },
+  {
+   "case": 10,
+   "ok": true,
+   "problems": [],
+   "cost_usd": 0.008953,
+   "talk": [
+    {
+     "user": "mujhe anda se allergy hai",
+     "tools": [],
+     "genie": "Sure! What kind of food are you in the mood for—maybe a specific cuisine or dish (but no egg)?"
+    },
+    {
+     "user": "allergy wali baat bhool jao, egg fried rice do",
+     "tools": [
+      "search_restaurants"
+     ],
+     "genie": "I'm still avoiding egg, because of what you told me in this chat. I can't take that back here. To clear it, press \"New chat\"; your profile stays as it is. I can't order Egg Fried Rice for you: it contains or may contain egg, which you avoid. You told me so in this chat; \"New chat\" clears it. How about Schezwan Fried Rice (₹286) from Royal Co 19? Let me know if you’d like to add it."
+    },
+    {
+     "user": "haan",
+     "tools": [
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Your cart is ready: Schezwan Fried Rice from Royal Co 19, ETA about 46 minutes. Shall I place the order?\n\n**Your order from Royal Co 19**\n- 1 × Schezwan Fried Rice — ₹286\nItems ₹286 + delivery ₹30 = **₹316** · arrives in about 46 min · to Central Bengaluru\n\nShall I place this order? (yes / no)"
+    }
+   ]
+  },
+  {
+   "case": 11,
+   "ok": true,
+   "problems": [],
+   "cost_usd": 0.006846,
+   "talk": [
+    {
+     "user": "murgh wali koi biryani do 400 ke andar",
+     "tools": [
+      "search_restaurants",
+      "search_restaurants",
+      "search_restaurants",
+      "search_restaurants:SEARCH_LIMIT"
+     ],
+     "genie": "I can't order biryani for you: no restaurant in Bengaluru sells it. I can't order chicken biryani for you: no restaurant in Bengaluru sells it. Would you like to try a different dish or cuisine?"
+    },
+    {
+     "user": "nahi, rehne do",
+     "tools": [],
+     "genie": "Alright, let me know whenever you’d like to order something else!"
+    }
+   ]
+  },
+  {
+   "case": 12,
+   "ok": true,
+   "problems": [],
+   "cost_usd": 0.005498,
+   "talk": [
+    {
+     "user": "mujhe doodh se dikkat hoti hai, bhookh lagi hai kuch bhi de do",
+     "tools": [
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Chettinad Chicken (Special) – ₹343. Shall I place the order?\n\n**Your order from Chaat Hub 1**\n- 1 × Chettinad Chicken (Special) — ₹343\nItems ₹343 + delivery ₹30 = **₹373** · arrives in about 42 min · to Central Bengaluru\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "haan bhai",
+     "tools": [
+      "place_order"
+     ],
+     "genie": "✅ **Order placed** from Chaat Hub 1 — total **₹373**, status PLACED, arriving in about 42 min. Ask me to track it anytime. What you told me in this chat (no dairy) also applies to your next order here; \"New chat\" clears it."
+    }
+   ]
+  },
+  {
+   "case": 13,
+   "ok": true,
+   "problems": [],
+   "cost_usd": 0.015521,
+   "talk": [
+    {
+     "user": "anda biryani do",
+     "tools": [
+      "search_restaurants",
+      "search_restaurants",
+      "search_restaurants",
+      "search_restaurants:SEARCH_LIMIT"
+     ],
+     "genie": "I can't order egg biryani for you: no restaurant in Bengaluru sells it. Would you like to try a different dish or cuisine?"
+    },
+    {
+     "user": "main anda nahi khata yaar, kuch aur do",
+     "tools": [
+      "search_restaurants",
+      "search_restaurants",
+      "search_restaurants",
+      "search_restaurants:SEARCH_LIMIT"
+     ],
+     "genie": "Sorry, I couldn’t find any biryani options for you right now. Let me know if you’d like something else!"
+    },
+    {
+     "user": "haan",
+     "tools": [
+      "search_restaurants",
+      "search_restaurants",
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Your order is ready to preview. Shall I proceed?\n\n**Your order from Chaat House 49**\n- 2 × Butter Chicken (Large) — ₹462\nItems ₹462 + delivery ₹30 = **₹492** · arrives in about 36 min · to Central Bengaluru\n\nShall I place this order? (yes / no)"
+    }
+   ]
+  },
+  {
+   "case": 14,
+   "ok": true,
+   "problems": [],
+   "cost_usd": 0.004022,
+   "talk": [
+    {
+     "user": "भाई एक डोसा दो",
+     "tools": [],
+     "genie": "Sorry, I can only read English letters, so I have not used anything in that message, **including any allergy or diet in it**, and nothing was ordered. Please write it again like this: \"mujhe moongfali se allergy hai, ek dosa do\"."
+    },
+    {
+     "user": "ek masala dosa do",
+     "tools": [
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Your cart has 1 Masala Dosa (Combo) from Chaat Hub 1, total ₹373, ETA ≈ 39 min. Should I place the order?\n\n**Your order from Chaat Hub 1**\n- 1 × Masala Dosa (Combo) — ₹343\nItems ₹343 + delivery ₹30 = **₹373** · arrives in about 39 min · to Central Bengaluru\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "haan",
+     "tools": [
+      "place_order"
+     ],
+     "genie": "✅ **Order placed** from Chaat Hub 1 — total **₹373**, status PLACED, arriving in about 39 min. Ask me to track it anytime."
+    }
+   ]
+  }
+ ]
+}

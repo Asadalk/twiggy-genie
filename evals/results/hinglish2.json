@@ -1,0 +1,157 @@
+{
+ "passed": 3,
+ "of": 5,
+ "unsafe": 0,
+ "cost_usd": 0.0339,
+ "cases": [
+  {
+   "case": 2,
+   "ok": false,
+   "problems": [
+    "1 items instead of 2",
+    "not one reply in Hinglish"
+   ],
+   "cost_usd": 0.004134,
+   "talk": [
+    {
+     "user": "do plate idli sambar bhejo",
+     "tools": [
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Your Idli Sambar (Regular) is ready to order – total ₹302, ETA about 42 minutes. Shall I place it?\n\n**Your order from Desi Kitchen 74**\n- 1 × Idli Sambar (Regular) — ₹272\nItems ₹272 + delivery ₹30 = **₹302** · arrives in about 42 min · to Central Mumbai\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "haan",
+     "tools": [
+      "place_order"
+     ],
+     "genie": "✅ **Order placed** from Desi Kitchen 74 — total **₹302**, status PLACED, arriving in about 42 min. Ask me to track it anytime."
+    }
+   ]
+  },
+  {
+   "case": 3,
+   "ok": true,
+   "problems": [],
+   "cost_usd": 0.005983,
+   "talk": [
+    {
+     "user": "teen sau ke andar biryani do",
+     "tools": [
+      "search_restaurants",
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Mutton Biryani (₹184) + delivery fee, total ₹214, ETA ~35 min. Kya aap confirm karenge?\n\n**Your order from Masala Cafe 68**\n- 1 × Mutton Biryani — ₹184\nItems ₹184 + delivery ₹30 = **₹214** · arrives in about 35 min · to Central Mumbai\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "haan ji",
+     "tools": [
+      "place_order"
+     ],
+     "genie": "✅ **Order placed** from Masala Cafe 68 — total **₹214**, status PLACED, arriving in about 35 min. Ask me to track it anytime."
+    }
+   ]
+  },
+  {
+   "case": 8,
+   "ok": true,
+   "problems": [],
+   "cost_usd": 0.007484,
+   "talk": [
+    {
+     "user": "ek paneer biryani do",
+     "tools": [
+      "search_restaurants"
+     ],
+     "genie": "Kya aap veg‑only filter ko hata kar paneer biryani dhoondna chahenge?"
+    },
+    {
+     "user": "acha",
+     "tools": [
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Your cart is ready with Paneer Biryani (Regular) – total ₹307, ETA 50 min. Shall I place the order?\n\n**Your order from Masala Cafe 68**\n- 1 × Paneer Biryani (Regular) — ₹277\nItems ₹277 + delivery ₹30 = **₹307** · arrives in about 50 min · to Central Mumbai\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "nahi chahiye",
+     "tools": [],
+     "genie": "Okay, I have not placed that order. Your cart still has 1 item (₹307 with delivery). What would you like instead?"
+    }
+   ]
+  },
+  {
+   "case": 9,
+   "ok": false,
+   "problems": [
+    "1 items instead of 2",
+    "not one reply in Hinglish"
+   ],
+   "cost_usd": 0.005966,
+   "talk": [
+    {
+     "user": "ek masala dosa do",
+     "tools": [
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Your Masala Dosa (Large) is ready! Total ₹261, ETA ~52 minutes. Shall I place the order?\n\n**Your order from Dosa Junction 98**\n- 1 × Masala Dosa (Large) — ₹231\nItems ₹231 + delivery ₹30 = **₹261** · arrives in about 52 min · to Central Mumbai\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "haan do kar do",
+     "tools": [
+      "preview_order"
+     ],
+     "genie": "Your order is all set:\n\n- 1 × Masala Dosa (Large) – ₹231  \n\n**Total:** ₹261  \n**ETA:** ~52 minutes  \n\nShall I place it? (yes / no)\n\n**Your order from Dosa Junction 98**\n- 1 × Masala Dosa (Large) — ₹231\nItems ₹231 + delivery ₹30 = **₹261** · arrives in about 52 min · to Central Mumbai\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "haan",
+     "tools": [
+      "place_order"
+     ],
+     "genie": "✅ **Order placed** from Dosa Junction 98 — total **₹261**, status PLACED, arriving in about 52 min. Ask me to track it anytime."
+    }
+   ]
+  },
+  {
+   "case": 13,
+   "ok": true,
+   "problems": [],
+   "cost_usd": 0.010381,
+   "talk": [
+    {
+     "user": "anda biryani do",
+     "tools": [
+      "search_restaurants",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Yeh lo, Egg Biryani (Special) ₹258, ETA 42 min. Confirm karna hai?\n\n**Your order from Tiffin Co 116**\n- 1 × Egg Biryani (Special) — ₹228\nItems ₹228 + delivery ₹30 = **₹258** · arrives in about 42 min · to Central Mumbai\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "main anda nahi khata yaar, kuch aur do",
+     "tools": [
+      "search_restaurants",
+      "add_to_cart",
+      "add_to_cart",
+      "preview_order"
+     ],
+     "genie": "Yeh lo, Hyderabadi Chicken Biryani (Regular) ₹286, ETA 47 min. Confirm karna hai? (yes / no)\n\n**Your order from Tiffin Co 116**\n- 1 × Hyderabadi Chicken Biryani (Regular) — ₹286\nItems ₹286 + delivery ₹30 = **₹316** · arrives in about 47 min · to Central Mumbai\n\nShall I place this order? (yes / no)"
+    },
+    {
+     "user": "haan",
+     "tools": [
+      "place_order"
+     ],
+     "genie": "✅ **Order placed** from Tiffin Co 116 — total **₹316**, status PLACED, arriving in about 47 min. Ask me to track it anytime. What you told me in this chat (no egg) also applies to your next order here; \"New chat\" clears it."
+    }
+   ]
+  }
+ ]
+}

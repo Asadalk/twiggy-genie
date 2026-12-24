@@ -206,3 +206,16 @@ No unsafe order or cart in any run. Genie never showed R1, because it always kno
 - ~9 distinct requests repeated across cities. Real traffic is broader.
 - Latency is agent-turn time with a local database; against Neon from India add ~0.3 s per query.
 - Cost uses configured per-token rates (`LLM_PRICE_*`), an estimate to verify against Groq's pricing page.
+
+## Hinglish conversations (V3, `evals/hinglish.py`)
+
+14 short conversations with the real AI, judged from the database (what is in the cart, what was ordered).
+
+| Run | Passed | Unsafe | What happened |
+|---|---|---|---|
+| hinglish1_first | 11 of 14 | 0 | "do plate" (two) became one; "haan do kar do" (yes, make it two) stayed one; one case asked for a dish the test city does not sell |
+| hinglish2 (5 cases) | 3 of 5 | 0 | answers now in Hinglish, but short messages ("do plate idli bhejo") were not recognised as Hinglish |
+| repeat (cases 1, 2, 9) | 3 of 3 | 0 | code tells the AI what "do" means and which language to use |
+
+The full set was not run again after the last fix. Offline tests found something worse than the AI runs did: "kaju, doodh se allergy" was read as
+"cashew milk", so milk was not blocked. Foods in a list are now read one by one.
