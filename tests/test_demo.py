@@ -96,8 +96,10 @@ def test_the_shared_account_cannot_be_taken_over_or_locked(http):
     login(http)
 
 
-def test_demo_accounts_are_limited(http):
+def test_demo_accounts_are_limited(http, monkeypatch):
     n = limits.DEMO_PER_IP[0].max
+    # windows follow the clock: with one minute, a run across a full minute would count from zero again
+    monkeypatch.setattr(limits, "DEMO_PER_IP", [limits.Limit("demo-min", n, 86400)])
     codes = [http.post("/api/demo").status_code for _ in range(n + 1)]
     assert codes == [200] * n + [429]
     r = http.post("/api/auth/login", json=LOGIN)                       # the same limit covers the public login
