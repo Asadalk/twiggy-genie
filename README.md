@@ -15,7 +15,7 @@ Live: https://twiggy-genie-bay-theta.vercel.app
 | G1 streaming + tool trace | ✅ live |
 | G2 preference memory | ✅ "my usual" is looked up in your own past orders by code; one suggestion when a chat opens; never changes other requests |
 | G3 live order tracking | ✅ each status change is pushed into the chat (SSE); the 4 s refresh is only the fallback |
-| Suggestions for the time of day | ✅ up to three dishes when a chat opens (breakfast, lunch, snack, dinner, late night in India); picked by code, no AI |
+| Suggestions for the time of day | ✅ live; up to three dishes when a chat opens (breakfast, lunch, snack, dinner, late night in India), picked by code with the same allergy, diet, budget, open and delivery-area checks as ordering; nothing is added to the cart by itself |
 | Bonus (voice, Hinglish, group orders, weather) | ⬜ not in this version |
 
 ## Test logins
@@ -110,6 +110,9 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 - **Suggestions for the time of day come from fixed lists of dishes**, best rated first, so they are the same every day. They use only the
   profile, not the cart. A small budget or many allergies can leave fewer than three, or none; with an allergy our menus have no label for
   there are none. As for ordering, "open" is the dataset's flag, not the opening hours. A click sends the dish to Genie like a typed message.
+- **Some menus have the same dish name twice.** 739 dish and restaurant pairs occur more than once in the dataset, 510 of them with different
+  prices. A clicked suggestion (or a typed dish) sends only the name, so Genie may pick the other one, at another price. Such twins never differ
+  in allergens or diet, and the preview shows the real price before you say yes.
 - **The chat can miss the "delivered" (or "cancelled") line of live tracking**, when the page happens to refresh the order just before
   the stream reports it. The order panel is always right.
 - **Some wrong sentences about money still pass**, for example "that fits nicely" or "delivery is free". The preview always shows the real
