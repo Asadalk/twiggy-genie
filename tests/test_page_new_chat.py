@@ -20,7 +20,7 @@ def run(body: str):
     const el = () => ({ classList: { add() {}, remove() {} }, dataset: {}, append() {}, remove() {}, focus() {}, value: "", innerHTML: "", disabled: false });
     const els = {}, $ = (q) => els[q] ??= el(); globalThis.document = { createElement: el };
     const box = el, scroll = () => {}, user = () => {}, md = String, staleCards = () => {}, toolEl = el, toolDone = () => {}, renderCart = () => {}, previewCard = () => {};
-    const said = [], bot = (t) => { said.push(t); return el(); }, sayWaiting = () => {}, refreshCart = async () => {}, refreshOrder = async () => {}, suggestUsual = async () => {};
+    const said = [], bot = (t) => { said.push(t); return el(); }, sayWaiting = () => {}, refreshCart = async () => {}, refreshOrder = async () => {}, suggestUsual = async () => {}, suggestTime = async () => {};
     const RULES = { said: ["I'm allergic to peanuts"], limit_rupees: 300, rules: { me: { allergens: ["peanut"], diet: "veg" } } };
     const state = { me: { id: "u" }, token: "t", busy: false, history: [{ role: "user", content: "I'm allergic to peanuts" }, { role: "assistant", content: "ok", memory: RULES }] };
     const bodies = []; let answer;                                    // answer() lets the server's reply arrive

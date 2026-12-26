@@ -72,8 +72,17 @@ with sync_playwright() as p:
     page.wait_for_selector("#btn-usual", timeout=30000)
     assert "sample data" in page.inner_text("#profile-line")
     print("try demo ok; suggestion:", page.inner_text("#btn-usual"))
+    page.wait_for_selector("#suggest-time button", timeout=30000)   # dishes for this time of day: shown, and nothing else happens
+    dishes = page.eval_on_selector_all("#suggest-time button", "els => els.map(e => e.innerText)")
+    print(page.inner_text("#suggest-time").split(":")[0], dishes)
+    assert 1 <= len(dishes) <= 3 and not any(d.startswith("Mysore Masala Dosa") for d in dishes), "the usual is suggested twice"
+    assert page.evaluate("state.history.length") == 0 and "Empty" in page.inner_text("#cart-body")
+    page.set_viewport_size({"width": 390, "height": 800})
+    assert page.evaluate("[...document.querySelectorAll('#suggest button')].every(b => b.getBoundingClientRect().right <= 390)"), "a suggestion is cut off on a phone"
+    page.set_viewport_size({"width": 1300, "height": 850})
     page.click("#btn-usual")
     page.wait_for_selector(".card .ok", timeout=30000)
+    assert not page.locator("#suggest-time button").first.is_visible(), "suggestions stay in a running chat"
     page.wait_for_function("!state.busy")
     page.click(".card .ok")
     page.wait_for_function("!state.busy && document.querySelector('#messages').innerText.includes('Order placed')", timeout=30000)
