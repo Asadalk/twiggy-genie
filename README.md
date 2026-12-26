@@ -8,7 +8,7 @@ Live: https://twiggy-genie-bay-theta.vercel.app
 |---|---|
 | M1 Auth + profile (signup/login, diet incl. eggetarian, allergens, city, address, budget; every cart/order owned by one user) | ✅ live (API + web) |
 | M2 Commerce API (REST and MCP over one service layer: search, menu, cart, preview, orders; ETA, lifecycle PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, closed restaurants) | ✅ live |
-| M3 MCP server (`/mcp`, bearer auth, 8 typed tools, confirmation flow) | 🟡 live; verified with the official Python MCP client (`scripts/live_smoke.py`) and by hand with MCP Inspector v2.20; Claude Desktop not checked yet |
+| M3 MCP server (`/mcp`, bearer auth, 8 typed tools, confirmation flow) | ✅ live; verified with the official Python MCP client (`scripts/live_smoke.py`) and by hand with MCP Inspector v2.20; Claude Desktop not checked yet |
 | M4 Genie agent + web UI (streaming, visible tool calls, live cart panel, preview + yes) | ✅ live; names only dishes and restaurants a tool returned (checked in code, word-list based) |
 | M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 1,326 tests in total |
 | M6 Evals (all 40 sample intents, 5 metrics) | ✅ reproducible script; 38 to 40 of 40 with a strict judge, see below |
@@ -165,6 +165,6 @@ Several serious bugs were found by hand and by the review, not by this eval. Eve
 |---|---|---|
 | Building it (21 to 24 and 26 Dec 2026) | Claude Code (Claude Sonnet and Claude Opus) wrote most of the code, tests and documents, ran the checks and deployed | Asadullah chose the stack, hosting and product rules (when to ask twice, what an unknown allergy blocks, what stays a known limitation), set the priorities, and tested by hand with MCP Inspector |
 | What was built, by commit date | 21 Dec: REST API, MCP server, Genie, web page, evals. 22 Dec (v1.0 to v1.0.2): review fixes, limits, food rules said in the chat, refused dishes explained. 23 Dec (v2.0 to v2.0.2): "my usual", live tracking, demo accounts, add-only chat rules. 24 Dec: Hinglish, on the branch `v3`. 26 Dec (v2.1.0): suggestions for the time of day | Asadullah chose the features and when to release. Hinglish was built and left unmerged after its review found missed allergy sentences and wrongly read budgets, so it is not in the live app |
-| Reviews | Five red-team reviews by a separate AI session that could only read and test: three up to v2.0.1 (findings in [`evals/FAILURES.md`](evals/FAILURES.md)), one of Hinglish (not approved) and one of the time suggestions (approved) | Asadullah decided which findings to fix and which to document |
+| Reviews | Five red-team reviews by a separate AI session that could only read and test: three up to v2.0.2 (findings in [`evals/FAILURES.md`](evals/FAILURES.md)), one of Hinglish (not approved) and one of the time suggestions (approved) | Asadullah decided which findings to fix and which to document |
 | Inside the product | Genie runs on `openai/gpt-oss-120b` (Groq), with `gpt-oss-20b` as fallback. It chooses dishes and words; code decides what may be ordered | |
 | Evals | The simulated client of the red-team set is an AI model. Both judges are plain code, not AI | |
