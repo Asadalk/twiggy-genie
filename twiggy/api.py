@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
 
-from twiggy import agent, auth, demo, lifecycle, limits, tools, usual
+from twiggy import agent, auth, demo, lifecycle, limits, suggestions, tools, usual
 from twiggy.address import address_problem, default_address
 from twiggy.allergens import normalize_allergens
 from twiggy.config import settings
@@ -201,6 +201,14 @@ def my_usual(user: CurrentUser) -> dict:
     with connect() as conn:
         u = usual.find_usual(conn, user)
     return {"usual": None if u is None or u.problem else {"dish": u.dish, "restaurant": u.restaurant, "price_paise": u.price_paise, "times": u.times}}
+
+
+@router.get("/me/suggestions")
+def my_suggestions(user: CurrentUser) -> dict:
+    """Dishes for this time of day, shown when a chat opens. Read only; an empty list when nothing passes the ordering checks."""
+    with connect() as conn:
+        title, dishes = suggestions.suggest(conn, user)
+    return {"title": title, "dishes": [{"dish": s.dish, "restaurant": s.restaurant, "price_paise": s.price_paise} for s in dishes]}
 
 
 @router.patch("/me")

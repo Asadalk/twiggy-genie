@@ -72,6 +72,8 @@ legend{color:var(--mut);font-size:13px;padding:0 6px}
 .suggest{display:flex;gap:8px;padding:0 20px 8px;flex-wrap:wrap}
 .suggest button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:6px 12px;font-size:13px;color:var(--mut)}
 .suggest button:hover{border-color:var(--accent);color:var(--accent)}
+.suggest-time{flex-basis:100%;display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:13px;color:var(--mut)}
+.suggest-time:empty{display:none}
 .composer{display:flex;gap:10px;padding:12px 20px 18px;background:var(--bg)}
 .dots span{display:inline-block;width:6px;height:6px;margin-right:3px;border-radius:50%;background:var(--mut);animation:b 1s infinite}
 .dots span:nth-child(2){animation-delay:.15s}.dots span:nth-child(3){animation-delay:.3s}

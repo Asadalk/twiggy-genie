@@ -78,7 +78,7 @@ async function enter() {
   renderProfileLine();
   if (!$("#messages").children.length) restoreHistory();
   if (!$("#messages").children.length) bot("Hi, I'm Genie. Tell me what you feel like eating. I already know your diet and allergies, so I'll only suggest food that's safe for you.");
-  await Promise.all([refreshCart(), refreshOrder(), suggestUsual()]);
+  await Promise.all([refreshCart(), refreshOrder(), suggestUsual(), suggestTime()]);
   $("#input").focus();
 }
 
@@ -94,6 +94,22 @@ async function suggestUsual() {
   $("#suggest").prepend(b);
 }
 
+/* Dishes for this time of day, only when a chat opens and in their own row under "my usual". The server has checked them against the
+   profile. Nothing is added by showing them: a click sends the dish as a message, like typing it. */
+async function suggestTime() {
+  const row = $("#suggest-time"), chat = state.history, me = state.me;
+  row.replaceChildren();
+  if (chat.length) return;
+  let s; try { s = await api("/api/me/suggestions"); } catch { return; }
+  if (!s.dishes.length || chat.length || state.history !== chat || state.me !== me) return;      // too late: chat started, new chat, other profile
+  row.replaceChildren(s.title + ":", ...s.dishes.map((d) => {
+    const b = document.createElement("button");
+    b.textContent = `${d.dish} from ${d.restaurant} (${inr(d.price_paise)})`;
+    b.onclick = () => send(`${d.dish} from ${d.restaurant}`);
+    return b;
+  }));
+}
+
 /* Food rules said in a chat can only be added there; this is the one way to clear them. They live in state.history and nowhere else.
    A reply that is still coming belongs to the old chat: it is stopped, and send() drops whatever still arrives. */
 function dropChat() {
@@ -103,12 +119,12 @@ function dropChat() {
 function newChat() {
   dropChat(); saveHistory();
   bot("New chat. I cleared the allergies and diet you mentioned in the last one; your profile still applies. What would you like to eat?");
-  suggestUsual(); $("#input").focus();
+  suggestUsual(); suggestTime(); $("#input").focus();
 }
 
 function logout() {
   localStorage.removeItem("twiggy_token"); sessionStorage.removeItem("twiggy_chat"); state.token = null; state.me = null;
-  stopLive(); dropChat(); $("#btn-usual")?.remove();
+  stopLive(); dropChat(); $("#btn-usual")?.remove(); $("#suggest-time").replaceChildren();
   $("#app").classList.add("hidden"); $("#auth").classList.remove("hidden");
 }
 
@@ -309,7 +325,7 @@ function initProfile() {
     e.preventDefault();
     try {
       state.me = await api("/api/me", { method: "PATCH", body: JSON.stringify({ diet: f.diet.value, city: f.city.value, address: f.address.value, budget: f.budget.value ? Number(f.budget.value) : null, allergens: picked($("#allergens-profile")) }) });
-      renderProfileLine(); dlg.close(); staleCards(); await refreshCart();
+      renderProfileLine(); dlg.close(); staleCards(); suggestUsual(); suggestTime(); await refreshCart();
       bot(`Profile updated. I'll use it from now on. Delivering to: ${state.me.address}. If an order was waiting for your yes, ask me to preview it again.`);
     } catch (err) { alert(err.message); }
   };
