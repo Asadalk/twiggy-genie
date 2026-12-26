@@ -90,6 +90,11 @@ the question open. This is Genie's own gate; the MCP tools did not change.
 for allergy, diet, distance and closing, then goes through the normal add, preview and yes. A plain "my usual" needs no AI call; with a change ("but
 make it two") the AI gets the exact dish id. If it cannot be had, the refused-dish rule above applies. It never influences other requests.
 
+Time of day (`suggestions.py`, `GET /api/me/suggestions`): when a chat opens, the hour in India picks a fixed list of dishes, and up to three that
+this user can order now are shown as buttons under "my usual" (never the same dish twice). There is no AI call and nothing is stored. The checks are
+the ordering functions themselves (`check_dish`, `_delivery_problem`, `_extra_reasons`, `address_problem`), so only dishes that need no second yes
+appear. A click sends "dish from restaurant" as a normal message; the tools check everything again and the preview still needs a yes.
+
 Money (`sums.py`): the AI may repeat a tool's price. A sentence with a total, a calculation or "fits your limit" is replaced by a line that code
 calculated, before it is shown.
 

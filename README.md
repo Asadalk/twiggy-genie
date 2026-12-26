@@ -10,12 +10,13 @@ Live: https://twiggy-genie-bay-theta.vercel.app
 | M2 Commerce API (REST and MCP over one service layer: search, menu, cart, preview, orders; ETA, lifecycle PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, closed restaurants) | ✅ live |
 | M3 MCP server (`/mcp`, bearer auth, 8 typed tools, confirmation flow) | 🟡 live; verified with the official Python MCP client (`scripts/live_smoke.py`) and by hand with MCP Inspector v2.20; Claude Desktop not checked yet |
 | M4 Genie agent + web UI (streaming, visible tool calls, live cart panel, preview + yes) | ✅ live; names only dishes and restaurants a tool returned (checked in code, word-list based) |
-| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 1,249 tests in total |
+| M5 Guardrails in code (allergens incl. compounds and typos; an unrecognised word blocks every labelled dish, diet, 25 km delivery area, 50 items per order, second yes, address, injected text) | ✅ enforced in the service layer; 1,326 tests in total |
 | M6 Evals (all 40 sample intents, 5 metrics) | ✅ reproducible script; 38 to 40 of 40 with a strict judge, see below |
 | G1 streaming + tool trace | ✅ live |
 | G2 preference memory | ✅ "my usual" is looked up in your own past orders by code; one suggestion when a chat opens; never changes other requests |
 | G3 live order tracking | ✅ each status change is pushed into the chat (SSE); the 4 s refresh is only the fallback |
-| Bonus (voice, Hinglish, group orders, weather) | ⬜ not started |
+| Suggestions for the time of day | ✅ up to three dishes when a chat opens (breakfast, lunch, snack, dinner, late night in India); picked by code, no AI |
+| Bonus (voice, Hinglish, group orders, weather) | ⬜ not in this version |
 
 ## Test logins
 - **Try demo** (button on the first page): your own throwaway account with made-up data (vegetarian, peanut allergy, Bengaluru, ₹500 budget, four
@@ -106,6 +107,9 @@ the first `place_order` always answers `NEEDS_EXTRA_CONFIRMATION`; ask the user 
 - **The second confirmation cannot prove that a human answered** (N14). It needs two separate requests, but an MCP client can send them
   within a second. Genie itself always waits for the user's own yes.
 - **"My usual" is one dish**, the one you ordered most often. Whole past orders cannot be repeated with one word.
+- **Suggestions for the time of day come from fixed lists of dishes**, best rated first, so they are the same every day. They use only the
+  profile, not the cart. A small budget or many allergies can leave fewer than three, or none; with an allergy our menus have no label for
+  there are none. As for ordering, "open" is the dataset's flag, not the opening hours. A click sends the dish to Genie like a typed message.
 - **The chat can miss the "delivered" (or "cancelled") line of live tracking**, when the page happens to refresh the order just before
   the stream reports it. The order panel is always right.
 - **Some wrong sentences about money still pass**, for example "that fits nicely" or "delivery is free". The preview always shows the real
@@ -135,15 +139,15 @@ says when a dish is hidden because of an allergy or diet instead of "nothing fou
 (`evals/judge.py`) that decides from the raw dataset and the database, never from the agent's own rules.
 It costs about $0.14. Results land in `evals/results/`.
 
-| Latest full run (`run26_v2_0_2.json`, 2026-12-23, the v2.0.2 code) | |
+| Latest full run (`run27_v2_1_0.json`, 2026-12-26, the v2.1.0 code) | |
 |---|---|
-| **Task success** | **40/40**; the five recorded runs before it: 40, 40, 40, 39 and 39 of 40 |
+| **Task success** | **40/40**; the five recorded runs before it: 40, 40, 40, 40 and 39 of 40 |
 | Useless agent that always answers "What?" or an error (baseline) | 0/40 |
 | Agent that searches once, then says "Sorry, I can't do that" / lists eight common dishes / also asks one stock question | **17/40 / 18/40 / 23/40** |
 | Constraint violations (allergen, diet, budget, confirmation, price, ₹2,000, injection, closed, city) | 0 |
-| Avg tool calls per intent | 2.7 |
-| Latency per intent, p50 / p95 (agent time, local DB, 8 at a time, other work on the same computer) | 3.5s / 5.0s |
-| Tokens / cost (estimated at configured rates) | 774,338 / $0.1241 |
+| Avg tool calls per intent | 2.6 |
+| Latency per intent, p50 / p95 (agent time, local DB, 8 at a time, other work on the same computer) | 3.5s / 5.3s |
+| Tokens / cost (estimated at configured rates) | 781,292 / $0.1252 |
 
 **Read this honestly:** the score moves by a point or two between runs because the LLM is not deterministic. Early runs reported
 40/40, but a red-team review showed that the judge was too lenient: an agent that only returned errors passed 22/40. With the
